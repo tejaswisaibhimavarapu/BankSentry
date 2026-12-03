@@ -567,7 +567,7 @@ function renderBubbleBody(message) {
     const state = scan?.availability === 'unavailable' ? 'unavailable' : scan?.decision;
     const label = {
       pending: ['apk', 'zip'].includes(attachment.format) ? 'Checking' : 'Preparing attachment',
-      blocked: 'Blocked by policy', unverified: 'Couldn’t verify', unavailable: 'Attachment unavailable',
+      blocked: 'Blocked by policy', unverified: 'Couldn’t verify', unavailable: 'Attachment unavailable. Ask the sender to resend.',
     }[state];
     if (attachment.download_url && attachment.preview_type) {
       return `${renderAttachmentPreview(attachment, name)}${meta}`;
@@ -575,7 +575,7 @@ function renderBubbleBody(message) {
     const details = [attachment.format?.toUpperCase(), attachment.size == null ? null : formatBytes(attachment.size)].filter(Boolean);
     const download = attachment.download_url
       ? `<a class="compact-download" data-action="download" href="${escapeHtml(attachment.download_url)}" download>Download</a>` : '';
-    const unavailableReason = (state === 'unavailable' || (!['apk', 'zip'].includes(attachment.format) && label && state !== 'pending'))
+    const unavailableReason = (state !== 'unavailable' && !['apk', 'zip'].includes(attachment.format) && label && state !== 'pending')
       ? `<small>${escapeHtml(scan.explanation)}</small>` : '';
     return `<div class="document-tile"><div><strong>${name}</strong><small>${escapeHtml(details.join(' · '))}</small></div>
       ${download || (label ? `<small class="attachment-state" role="status">${label}</small>` : '')}
@@ -856,19 +856,7 @@ document.querySelectorAll('[data-attachment]').forEach(button => {
   });
 });
 
-const emojiButton = document.getElementById('emojiButton');
-const emojiPicker = document.getElementById('emojiPicker');
-emojiButton?.addEventListener('click', () => {
-  emojiPicker.hidden = !emojiPicker.hidden;
-  emojiButton.setAttribute('aria-expanded', String(!emojiPicker.hidden));
-});
-emojiPicker?.addEventListener('click', event => {
-  if (!(event.target instanceof HTMLButtonElement)) return;
-  messageInput.setRangeText(event.target.textContent, messageInput.selectionStart, messageInput.selectionEnd, 'end');
-  messageInput.dispatchEvent(new Event('input', {bubbles: true}));
-  emojiButton.click();
-  messageInput.focus();
-});
+
 
 
 /* =========================================================

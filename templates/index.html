@@ -73,11 +73,27 @@
           <div class="composer-tools">
             <button type="button" class="tool-button attach-trigger" id="attachButton" title="Attach" aria-label="Attach">＋</button>
             <input id="messageFile" data-document="{{ file_accept }}" data-gallery="{{ gallery_accept }}" data-audio="{{ audio_accept }}" type="file" tabindex="-1" aria-label="Choose a file" />
-            <button type="button" class="tool-button" id="emojiButton" title="Emoji" aria-label="Emoji" aria-expanded="false" aria-controls="emojiPicker">&#9786;</button>
-            <div id="emojiPicker" class="emoji-picker" hidden aria-label="Choose an emoji">
-              <button type="button" aria-label="Smile">&#128522;</button><button type="button" aria-label="Thumbs up">&#128077;</button>
-              <button type="button" aria-label="Heart">&#10084;&#65039;</button><button type="button" aria-label="Party">&#127881;</button>
-            </div>
+            <button type="button" class="tool-button" id="emojiButton" title="Emoji and GIF picker" aria-label="Emoji" aria-description="Open the emoji and GIF picker" aria-haspopup="dialog" aria-expanded="false" aria-controls="emojiPicker">&#9786;</button>
+            <section id="emojiPicker" class="composer-picker" role="dialog" aria-label="Emoji and GIF picker" hidden>
+              <div class="picker-header">
+                <div role="tablist" aria-label="Composer picker">
+                  <button type="button" id="emojiTab" role="tab" aria-controls="pickerContent" aria-selected="true">Emoji</button>
+                  <button type="button" id="gifTab" role="tab" aria-controls="pickerContent" aria-selected="false" tabindex="-1">GIF</button>
+                </div>
+                <button type="button" id="closeComposerPicker" aria-label="Close picker">&#215;</button>
+              </div>
+              <div id="pickerContent" role="tabpanel" aria-labelledby="emojiTab">
+                <input id="pickerSearch" type="search" aria-label="Search emoji" placeholder="Search emoji" autocomplete="off" />
+                <div id="emojiCategories" class="picker-categories" aria-label="Emoji categories"></div>
+                <div id="pickerResults" class="picker-results"></div>
+                <div id="gifConfirmation" class="gif-confirmation" hidden>
+                  <span id="gifConfirmationText"></span>
+                  <button type="button" id="cancelGif">Cancel</button>
+                  <button type="button" id="confirmGif">Send GIF</button>
+                </div>
+                <p id="pickerStatus" role="status" hidden></p>
+              </div>
+            </section>
             <input id="cameraFile" type="file" tabindex="-1" accept="image/*" capture="environment" />
           </div>
           <input id="messageInput" aria-label="Write a message" autocomplete="off" placeholder="Write a message" />
@@ -204,7 +220,8 @@
         <button class="primary-btn" type="submit">Send event</button>
       </form>
     </dialog>
-    <script src="{{ url_for('static', filename='app.js', v='5') }}"></script>
-    <script src="{{ url_for('static', filename='message-actions.js', v='5') }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v='6') }}"></script>
+    <script src="{{ url_for('static', filename='message-actions.js', v='6') }}"></script>
+    <script src="{{ url_for('static', filename='composer-picker.js', v='6') }}"></script>
   </body>
 </html>

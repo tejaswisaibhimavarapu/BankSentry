@@ -12,7 +12,7 @@ const {chromium} = require('playwright-core');
 const root = path.resolve(__dirname, '../..');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function launchServer(directory, slowFile) {
+function launchServer(directory, slowFile, retention = false) {
   const child = spawn(process.env.BANKSENTRY_PYTHON || 'python', [path.join(__dirname, 'server.py')], {
     cwd: root,
     env: {
@@ -25,6 +25,8 @@ function launchServer(directory, slowFile) {
       BANKSENTRY_DATABASE: path.join(directory, 'test.db'),
       BANKSENTRY_UPLOAD_FOLDER: path.join(directory, 'attachments'),
       BANKSENTRY_BROWSER_TEST_DIR: directory,
+      BANKSENTRY_BROWSER_RETENTION: retention ? '1' : '0',
+      BANKSENTRY_ATTACHMENT_RETENTION_HOURS: '0',
       BANKSENTRY_TEST_SLOW_DIGEST: digest(fs.readFileSync(slowFile)),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -710,6 +712,129 @@ test('compact chat actions, forwarding, private Saved and polling in Chrome', {t
     await saved.getByText('No saved messages found.').waitFor();
     assert.deepEqual([...alice.errors, ...bob.errors], []);
     console.log('Compact media, inspected side actions, authorized forwarding, reply, reaction, private Saved, multiselect, reload and narrow keyboard flow passed.');
+  } finally {
+    await browser?.close();
+    const child = flask.child;
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('durable legacy media, centered actions, and searchable Emoji and GIF picker', {timeout: 180_000}, async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-retention-ui-'));
+  const fixture = path.join(root, 'tests', 'fixtures', 'androguard-TestActivity.apk');
+  const flask = launchServer(directory, fixture, true);
+  let browser;
+  try {
+    const base = await flask.ready;
+    browser = await chromium.launch({executablePath: process.env.BANKSENTRY_BROWSER_EXECUTABLE});
+    const alice = await account(browser, base, 'alice', 'bob');
+    const bob = await account(browser, base, 'bob', 'alice', {hasTouch: true});
+    await row(bob, 'Older demo.apk').getByRole('button', {name: 'Allowed by policy'}).waitFor({timeout: 60_000});
+    const oldApk = base + '/api/download/' + 'a'.repeat(32);
+    const oldDownload = await bob.context.request.get(oldApk);
+    assert.equal(oldDownload.status(), 200);
+    assert.deepEqual(await oldDownload.body(), fs.readFileSync(fixture));
+    assert.equal((await alice.context.request.get(oldApk)).status(), 404);
+    const oldMissing = row(bob, 'Missing history.zip');
+    await oldMissing.locator('.attachment-state').getByText('Attachment unavailable. Ask the sender to resend.', {exact: true}).waitFor();
+    assert.equal(await oldMissing.getByRole('link', {name: 'Download'}).count(), 0);
+    assert.equal((await bob.context.request.get(base + '/api/download/' + 'b'.repeat(32))).status(), 403);
+    await row(bob, 'Still here.zip').getByRole('button', {name: 'Allowed by policy'}).waitFor();
+    assert.equal((await bob.context.request.get(base + '/api/download/' + 'c'.repeat(32))).status(), 200);
+
+    const notice = alice.page.waitForResponse(isSend);
+    await choose(alice, path.join(directory, 'policy-denied.zip'));
+    const denied = await (await notice).json();
+    const blocked = row(bob, 'policy-denied.zip');
+    await blocked.getByRole('button', {name: 'Blocked by policy'}).waitFor();
+    assert.equal((await bob.context.request.get(base + '/api/download/' + denied.id)).status(), 403);
+
+    const tallNotice = bob.page.waitForResponse(isSend);
+    await choose(bob, path.join(directory, 'tall.png'), 'Gallery');
+    assert.equal((await tallNotice).status(), 200);
+    const tall = row(alice, 'tall.png');
+    await tall.getByAltText('tall.png').evaluate(image => image.decode());
+    await sendText(alice, bob, 'Short text');
+    await sendText(bob, alice, 'Another short text');
+    for (const target of [tall, row(alice, 'Short text'), row(bob, 'Short text'),
+      row(alice, 'Another short text'), row(bob, 'Another short text'),
+      row(bob, 'Older demo.apk'), row(alice, 'Older demo.apk'), blocked]) {
+      const dims = await target.evaluate(element => {
+        const rect = name => element.querySelector(name).getBoundingClientRect();
+        const {top, height} = rect('.message-bubble');
+        const actions = rect('.message-actions');
+        return {offset: Math.abs(top + height / 2 - (actions.top + actions.height / 2)),
+          button: rect('.side-action').width};
+      });
+      assert.ok(dims.offset < 2, JSON.stringify(dims));
+      assert.ok(dims.button >= 35);
+    }
+
+    await input(alice).fill('A B');
+    await input(alice).evaluate(element => element.setSelectionRange(2, 2));
+    const toggle = alice.page.getByRole('button', {name: 'Emoji', exact: true});
+    const panel = alice.page.getByRole('dialog', {name: 'Emoji and GIF picker'});
+    await toggle.click();
+    await panel.getByRole('searchbox', {name: 'Search emoji'}).fill('coffee');
+    await panel.getByRole('button', {name: 'Coffee'}).click();
+    assert.equal(await input(alice).inputValue(), 'A ☕B');
+    await toggle.click();
+    await panel.getByRole('tab', {name: 'GIF'}).click();
+    await panel.getByRole('button', {name: 'Celebrate'}).waitFor();
+    const search = panel.getByRole('searchbox', {name: 'Search GIFs'});
+    await search.fill('greeting');
+    await alice.page.waitForResponse(response => decodeURIComponent(new URL(response.url()).pathname) === alice.messagesPath);
+    assert.equal(await search.inputValue(), 'greeting');
+    await panel.getByRole('button', {name: 'Wave'}).click();
+    await panel.getByText('Send Wave to this chat?').waitFor();
+    const before = alice.requests.length;
+    await panel.getByRole('button', {name: 'Cancel', exact: true}).click();
+    assert.equal(alice.requests.length, before);
+    await panel.getByRole('button', {name: 'Wave'}).click();
+    const gifUpload = alice.page.waitForResponse(isSend);
+    await panel.getByRole('button', {name: 'Send GIF'}).click();
+    assert.equal((await gifUpload).status(), 200);
+    await bubble(alice, 'wave.gif').getByText('Sent', {exact: true}).waitFor();
+    assert.equal(alice.requests.length, before + 1);
+    assert.equal(await input(alice).inputValue(), 'A ☕B');
+    const inline = bubble(bob, 'wave.gif').getByAltText('wave.gif');
+    await inline.waitFor();
+    await inline.evaluate(image => image.decode());
+    const pictures = new Set();
+    for (let index = 0; index < 10 && pictures.size < 2; index++) {
+      pictures.add(digest(await inline.screenshot()));
+      if (pictures.size < 2) await bob.page.waitForTimeout(110);
+    }
+    assert.ok(pictures.size > 1, 'The receiving browser painted distinct GIF frames');
+    assert.equal(await row(bob, 'wave.gif').locator('.security-action:visible, .security-scan').count(), 0);
+
+    await toggle.click();
+    await panel.getByRole('tab', {name: 'Emoji'}).click();
+    await panel.getByRole('searchbox', {name: 'Search emoji'}).fill('');
+    await panel.getByRole('button', {name: 'Recent', exact: true}).click();
+    await panel.getByRole('button', {name: 'Coffee'}).waitFor();
+    await alice.page.keyboard.press('Escape');
+    assert.equal(await toggle.evaluate(element => document.activeElement === element), true);
+    await alice.page.reload();
+    await toggle.click();
+    await panel.getByRole('button', {name: 'Recent', exact: true}).click();
+    await panel.getByRole('button', {name: 'Coffee'}).waitFor();
+    await alice.page.keyboard.press('Escape');
+
+    await bob.page.setViewportSize({width: 390, height: 640});
+    await bob.page.getByRole('button', {name: 'Emoji', exact: true}).tap();
+    await bob.page.getByRole('tab', {name: 'GIF'}).tap();
+    const mobilePicker = bob.page.getByRole('dialog', {name: 'Emoji and GIF picker'});
+    const box = await mobilePicker.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 390);
+    assert.ok(await row(bob, 'wave.gif').locator('.side-action').first().evaluate(element => element.offsetWidth >= 39));
+    assert.deepEqual([...alice.errors, ...bob.errors], []);
+    console.log('Recovered APK 200, missing 403, durable ZIP 200, blocked ZIP 403. Side actions centered in both directions; emoji draft, recents, picker polling and confirmed animated GIF delivery verified.');
   } finally {
     await browser?.close();
     const child = flask.child;

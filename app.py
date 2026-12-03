@@ -38,7 +38,9 @@ DEMO_USERS = (
 SESSION_AGE = 12 * 60 * 60
 PAIRING_AGE = 120
 CHAT_URL = re.compile(r'https?://[^\s<>]+', re.IGNORECASE)
-UPLOAD_AGE = 24 * 60 * 60
+# Keep the old NOT NULL column safe even if an older reader opens the database.
+DURABLE_EXPIRY = 253402300799  # 9999-12-31 UTC
+ATTACHMENT_UNAVAILABLE = "Attachment unavailable. Ask the sender to resend."
 RETRY_DELAY = 5
 MAX_UPLOAD_BYTES = 128 * 1024 * 1024
 MAX_ATTACHMENTS = 256
@@ -54,12 +56,15 @@ app = Flask(__name__)
 app.config.update(
     DATABASE=os.environ.get("BANKSENTRY_DATABASE", str(Path(app.instance_path) / "banksentry.db")),
     UPLOAD_FOLDER=os.environ.get("BANKSENTRY_UPLOAD_FOLDER", str(Path(app.instance_path) / "attachments")),
+    ATTACHMENT_RETENTION_HOURS=int(os.environ.get("BANKSENTRY_ATTACHMENT_RETENTION_HOURS", "0")),
     MAX_CONTENT_LENGTH=MAX_FILE_BYTES + 64 * 1024,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("BANKSENTRY_HTTPS") == "1",
     DEMO_MODE=os.environ.get("BANKSENTRY_DEMO", "1") == "1",
 )
+if not 0 <= app.config["ATTACHMENT_RETENTION_HOURS"] <= 876000:
+    raise ValueError("BANKSENTRY_ATTACHMENT_RETENTION_HOURS must be between 0 and 876000")
 secret = os.environ.get("BANKSENTRY_SECRET", "")
 if not app.config["DEMO_MODE"] and (len(secret) < 32 or not app.config["SESSION_COOKIE_SECURE"]):
     raise RuntimeError("Deployment requires BANKSENTRY_SECRET and BANKSENTRY_HTTPS=1")
@@ -126,7 +131,7 @@ CREATE TABLE IF NOT EXISTS device_links (
 );
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-    filename TEXT NOT NULL, size INTEGER NOT NULL, expires_at REAL NOT NULL, removed_at REAL
+    filename TEXT NOT NULL, size INTEGER NOT NULL, expires_at REAL NOT NULL, removed_at REAL, retention_until REAL
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_active_expiry ON attachments(expires_at) WHERE removed_at IS NULL;
 CREATE TABLE IF NOT EXISTS attachment_scans (
@@ -180,6 +185,7 @@ def initialize_database():
                 (f"seed:{other}:{login}", f"banksentry:{other}", name, phone, "seeded account", avatar),
             )
 
+        migrate_attachment_retention(connection)
         cleanup_uploads(connection, sweep_orphans=True)
 
 
@@ -499,17 +505,41 @@ def read_attachment(attachment_id):
     raise FileNotFoundError("Attachment bytes are missing")
 
 
+def migrate_attachment_retention(connection):
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(attachments)")}
+    if "retention_until" not in columns:
+        connection.execute("ALTER TABLE attachments ADD COLUMN retention_until REAL")
+    # Historical timestamps were mandatory. Only an explicitly configured new
+    # upload has a retention_until deadline.
+    connection.execute("UPDATE attachments SET expires_at = ? WHERE retention_until IS NULL AND expires_at != ?",
+                       (DURABLE_EXPIRY, DURABLE_EXPIRY))
+    for row in connection.execute(
+        "SELECT id, size FROM attachments WHERE retention_until IS NULL AND removed_at IS NOT NULL"
+    ).fetchall():
+        try:
+            data = read_attachment(row["id"])
+        except OSError:
+            continue
+        if len(data) != row["size"] or len(data) > MAX_FILE_BYTES:
+            continue
+        connection.execute("UPDATE attachments SET removed_at = NULL WHERE id = ?", (row["id"],))
+        # Preserve historical audit events but require an attachment-level verdict
+        # under the current byte hash and policy before it can be served again.
+        connection.execute("DELETE FROM attachment_scans WHERE attachment_id = ?", (row["id"],))
+
+
 def cleanup_uploads(connection, sweep_orphans=False):
     now = time.time()
     expired = connection.execute(
-        "SELECT id FROM attachments WHERE removed_at IS NULL AND expires_at <= ?", (now,)
+        "SELECT id FROM attachments WHERE removed_at IS NULL AND retention_until <= ?", (now,)
     ).fetchall()
     for row in expired:
         for path in attachment_storage_paths(row["id"]):
             path.unlink(missing_ok=True)
         connection.execute("UPDATE attachments SET removed_at = ? WHERE id = ?", (now, row["id"]))
     if sweep_orphans:
-        # At startup recover interrupted writes in the dedicated release store.
+        # Recover interrupted writes in our reserved namespace without touching
+        # legacy files or rows hidden from one participant.
         for path in Path(app.config["UPLOAD_FOLDER"]).glob("banksentry-*.bin"):
             attachment_id = path.stem.removeprefix("banksentry-")
             if re.fullmatch(r"[a-f0-9]{32}", attachment_id) and not attachment_record(connection, attachment_id):
@@ -522,12 +552,14 @@ def save_upload(connection, attachment_id, filename, data):
         "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM attachments WHERE removed_at IS NULL"
     ).fetchone()
     if totals[0] >= MAX_ATTACHMENTS or totals[1] + len(data) > MAX_UPLOAD_BYTES:
-        abort(503, description="Attachment storage is full. Try again after existing files expire.")
+        abort(503, description="Attachment storage is full. The server administrator can increase available capacity or configure retention for future uploads.")
     with attachment_path(attachment_id).open("xb") as stream:
         stream.write(data)
+    hours = app.config["ATTACHMENT_RETENTION_HOURS"]
+    deadline = time.time() + hours * 3600 if hours else None
     connection.execute(
-        "INSERT INTO attachments(id, filename, size, expires_at) VALUES (?, ?, ?, ?)",
-        (attachment_id, filename, len(data), time.time() + UPLOAD_AGE),
+        "INSERT INTO attachments(id, filename, size, expires_at, retention_until) VALUES (?, ?, ?, ?, ?)",
+        (attachment_id, filename, len(data), deadline or DURABLE_EXPIRY, deadline),
     )
 
 
@@ -634,12 +666,15 @@ def schedule_scan(connection, attachment_id, identity, data):
 
 def attachment_verdict(connection, record):
     identity = scan_identity(record["filename"])
-    if record["removed_at"] is not None or record["expires_at"] <= time.time():
-        return identity, verdict(UNVERIFIED, "file_expired", "The attachment's retention period ended.", availability="unavailable"), None
+    deadline = record["retention_until"]
+    if deadline is not None and (record["removed_at"] is not None or deadline <= time.time()):
+        return identity, verdict(UNVERIFIED, "file_expired", "The configured attachment retention period ended.", availability="unavailable"), None
+    if record["removed_at"] is not None:
+        return identity, verdict(UNVERIFIED, "file_unavailable", ATTACHMENT_UNAVAILABLE, availability="unavailable"), None
     try:
         data = read_attachment(record["id"])
     except OSError:
-        return identity, verdict(UNVERIFIED, "file_unavailable", "The stored attachment could not be found or read.", availability="unavailable"), None
+        return identity, verdict(UNVERIFIED, "file_unavailable", ATTACHMENT_UNAVAILABLE, availability="unavailable"), None
     if len(data) > MAX_FILE_BYTES:
         return identity, verdict(UNVERIFIED, "file_limit", "Stored attachment exceeds the inspection size limit."), None
     identity = (hashlib.sha256(data).hexdigest(), *identity[1:])
@@ -662,7 +697,7 @@ def present_attachment(message, receiver):
             identity, result, _ = attachment_verdict(connection, record)
         else:
             identity = scan_identity(str(legacy.get("name", filename)))
-            result = verdict(UNVERIFIED, "legacy_attachment", "This older attachment requires a new upload.", availability="unavailable")
+            result = verdict(UNVERIFIED, "legacy_attachment", ATTACHMENT_UNAVAILABLE, availability="unavailable")
     return {
         "kind": "file",
         "name": filename,

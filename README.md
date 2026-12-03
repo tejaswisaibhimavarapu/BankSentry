@@ -103,6 +103,32 @@ link available. Office validation recognizes bounded, macro-free Open XML
 packages. The image validator also limits decoded dimensions and animation
 frames. APKs and ZIPs use separate receiver-side inspection policies.
 
+### Attachment retention
+
+Chat attachments are durable by default. Existing chat messages and their
+audit history remain in place. On upgrade, BankSentry accepts surviving files
+at its current or supported legacy ID-based path and uses current receiver
+inspection before enabling APK or ZIP downloads. If the bytes cannot be
+recovered, the chat asks the receiver to request a resend.
+
+Set `BANKSENTRY_ATTACHMENT_RETENTION_HOURS` to a positive integer to opt
+**new uploads** into timed retention. The default is `0`. The store still
+enforces its 128 MiB total and 256 attachment limits, with a 12 MiB per-file
+limit. Hiding a message affects your own view. Forwarding creates a separate
+authorized copy.
+
+### Composer picker
+
+Open the smiley and choose **Emoji** or **GIF**. Search emojis, browse by
+category, or revisit recent choices stored in this browser. Emoji goes at
+the cursor in your current draft. The operating system’s emoji input also
+works in the composer.
+
+Browse or search the animated GIF starter collection, pick a GIF, and confirm
+with **Send GIF**. The upload uses the normal authenticated attachment path
+and keeps the text draft. You can also send a personal GIF through **Gallery**.
+The bundled collection needs no API key or third-party service. [GIF attribution](static/gifs/README.md).
+
 ### Message actions
 
 Open an image or GIF for a larger view and the file details. React or Forward

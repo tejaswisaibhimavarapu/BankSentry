@@ -16,6 +16,7 @@ from ordinary_formats import OFFICE_NAMESPACES, OFFICE_PARTS, PACKAGE_NS
 
 
 def ordinary_fixtures(directory):
+    Image.new("RGB", (180, 360), "teal").save(directory / "tall.png")
     image = Image.new("RGB", (64, 48), "blue")
     for suffix, format_name in [("jpg", "JPEG"), ("png", "PNG"), ("webp", "WEBP"), ("pdf", "PDF")]:
         image.save(directory / f"sample.{suffix}", format_name)
@@ -40,6 +41,27 @@ def ordinary_fixtures(directory):
                              f'<Override PartName="/{part}" ContentType="application/vnd.openxmlformats-officedocument.{subtype}.main+xml"/></Types>')
             archive.writestr("_rels/.rels",
                              f'<Relationships xmlns="{PACKAGE_NS}relationships"><Relationship Id="rId1" Target="{part}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/></Relationships>')
+
+
+def retention_examples(directory):
+    alice, bob = (app.DEMO_USERS[i][2] for i in (0, 1))
+    conversation = "dm:" + ":".join(sorted((alice, bob)))
+    files = {
+        "a" * 32: ("Older demo.apk", (Path(__file__).parents[1] / "fixtures/androguard-TestActivity.apk").read_bytes()),
+        "b" * 32: ("Missing history.zip", (directory / "alice.zip").read_bytes()),
+        "c" * 32: ("Still here.zip", (directory / "bob.zip").read_bytes()),
+    }
+    for attachment_id, (name, data) in files.items():
+        app.commit_attachment(
+            (attachment_id, conversation, alice, bob, "banksentry:alice"), name, data, False
+        )
+    primary, legacy = app.attachment_storage_paths("a" * 32)
+    primary.rename(legacy)
+    app.attachment_path("b" * 32).unlink()
+    with app.get_db() as db:
+        db.execute("UPDATE attachments SET expires_at = 0")
+        db.execute("UPDATE attachments SET removed_at = 1 WHERE id IN (?, ?)", ("a" * 32, "b" * 32))
+    app.initialize_database()
 
 
 def main():
@@ -75,6 +97,8 @@ def main():
         return result
 
     app.scan_bytes = measured_scan
+    if os.environ.get("BANKSENTRY_BROWSER_RETENTION") == "1":
+        retention_examples(directory)
     server = make_server("127.0.0.1", 0, app.app, threaded=True)
     print(json.dumps({"event": "ready", "port": server.port}), flush=True)
     server.serve_forever()

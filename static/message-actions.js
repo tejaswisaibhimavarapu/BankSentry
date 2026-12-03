@@ -47,9 +47,9 @@ function createMessageRow(message) {
   row.innerHTML = `
     <article class="message-bubble ${message.sender === 'me' ? 'outgoing-message' : 'incoming-message'}"></article>
     <div class="message-actions" role="group" aria-label="Message actions">
-      <button type="button" class="side-action" data-action="react" aria-haspopup="true" aria-expanded="false" aria-label="React" title="React">${messageIcons.react}</button>
+      <button type="button" class="side-action" data-action="react" aria-haspopup="dialog" aria-expanded="false" aria-label="React" title="React">${messageIcons.react}</button>
       <button type="button" class="side-action" data-action="forward" aria-haspopup="dialog" aria-label="Forward" title="Forward">${messageIcons.forward}</button>
-      <button type="button" class="side-action security-action" data-action="security" aria-haspopup="true" aria-expanded="false" hidden></button>
+      <button type="button" class="side-action security-action" data-action="security" aria-haspopup="dialog" aria-expanded="false" hidden></button>
       <button type="button" class="side-action" data-action="more" aria-haspopup="menu" aria-expanded="false" aria-label="More message actions" title="More message actions">${messageIcons.more}</button>
     </div>
     <label class="message-select" hidden><input type="checkbox" aria-label="Select message"></label>`;

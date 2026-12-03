@@ -230,18 +230,51 @@ def test_cache_keys_policy_model_type_and_changed_bytes(users, monkeypatch):
     assert bob.get(f"/api/download/{first}").status_code == 403
 
 
-def test_upload_expiry_cleans_bytes_but_keeps_decision(app, users):
+def test_opt_in_expiry_cleans_bytes_but_keeps_decision(app, users, monkeypatch):
+    monkeypatch.setitem(app.config, "ATTACHMENT_RETENTION_HOURS", 24)
     alice, bob = users
     attachment_id = upload(alice, zip_bytes({"readme.txt": b"hello"}))
     await_verdict(bob, attachment_id, decision=ALLOWED)
     with sqlite3.connect(app.config["DATABASE"]) as connection:
-        connection.execute("UPDATE attachments SET expires_at = 0")
+        connection.execute("UPDATE attachments SET retention_until = 0 WHERE id = ?", (attachment_id,))
     denied = bob.get(f"/api/download/{attachment_id}")
     assert denied.status_code == 403 and denied.json["reason_codes"] == ["file_expired"]
     assert bob.get(f"/api/messages/{BOB_CHAT}").status_code == 200
     assert not banksentry.attachment_path(attachment_id).exists()
     events = bob.get(f"/api/attachments/{attachment_id}/audit").json
     assert {entry["event"] for entry in events} == {"scan", "download"}
+
+
+def test_default_history_ignores_legacy_deadline_and_reopens_surviving_bytes(app, users):
+    alice, bob = users
+    data = zip_bytes({"readme.txt": b"history"})
+    ordinary = upload(alice, data, "durable.zip")
+    recovered = upload(alice, data, "recovered.zip")
+    missing = upload(alice, data, "missing.zip")
+    await_verdict(bob, recovered, decision=ALLOWED)
+    primary, legacy = banksentry.attachment_storage_paths(recovered)
+    primary.rename(legacy)
+    banksentry.attachment_path(missing).unlink()
+    with sqlite3.connect(app.config["DATABASE"]) as connection:
+        connection.execute("UPDATE attachments SET expires_at = 0")
+        connection.execute("UPDATE attachments SET removed_at = 1 WHERE id IN (?, ?)", (recovered, missing))
+        # Simulate the schema shipped before explicit retention existed.
+        connection.execute("ALTER TABLE attachments DROP COLUMN retention_until")
+
+    banksentry.initialize_database()
+    assert legacy.is_file()
+    pending = bob.get(f"/api/download/{recovered}")
+    assert pending.status_code == 425
+    await_verdict(bob, recovered, decision=ALLOWED)
+    await_verdict(bob, ordinary, decision=ALLOWED)
+    assert bob.get(f"/api/download/{ordinary}").data == data
+    assert bob.get(f"/api/download/{recovered}").data == data
+    assert alice.get(f"/api/download/{recovered}").status_code == 404
+    unavailable = bob.get(f"/api/download/{missing}")
+    assert unavailable.status_code == 403
+    assert unavailable.json["explanation"] == "Attachment unavailable. Ask the sender to resend."
+    events = bob.get(f"/api/attachments/{recovered}/audit").json
+    assert sum(event["event"] == "scan" for event in events) == 2
 
 
 @pytest.mark.parametrize(("data", "kind", "decision", "code"), [

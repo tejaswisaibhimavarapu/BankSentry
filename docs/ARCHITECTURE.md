@@ -32,7 +32,8 @@ The private store permits up to 256 active files and 128 MiB total. Files expire
 after 24 hours and are removed at startup or on subsequent authorized chat or
 upload activity. Startup also removes interrupted writes in the release store.
 Tracked uploads from the unprefixed storage layout resolve through the same
-message ID. They remain at their original path until normal retention cleanup.
+message ID. They remain at their original path. By default chat attachments
+do not expire. A positive retention setting applies to newly uploaded files.
 Missing or expired bytes display **Attachment unavailable** for the receiver.
 Verdicts remain available in the bounded audit history after file cleanup.
 Cache and audit history are capped at 1,000 and 5,000 entries respectively.

@@ -1,6 +1,6 @@
 """Shared verdicts for attachment inspection, presentation, and download."""
 
-POLICY_VERSION = "banksentry-attachment-v3"
+POLICY_VERSION = "banksentry-attachment-v4"
 ALLOWED = "allowed"
 BLOCKED = "blocked"
 PENDING = "pending"

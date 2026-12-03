@@ -17,6 +17,23 @@ Network panel shows the HTTP status. For a terminal recording, run
 `python demo.py --verify http://127.0.0.1:5000` against the running demo.
 
 
+## Add ordinary chat and device linking
+
+- From Alice's chat, click **Emoji**, choose an emoji, and send the message.
+- Open a PNG or animated GIF via **Attach → Gallery** and a WAV via
+  **Attach → Audio**. Bob can preview them and download the uploaded bytes.
+- Open a PDF or Office document via **Attach → File**. Bob can download it and
+  sees **No malware scan performed.**
+- Send two URLs in one message, for example `https://example.org/info` and
+  `https://bit.ly/bank/login/password/otp`. Bob can click the first. The
+  second stays as text with the heuristic blocking reason. The app does
+  not visit either destination.
+- In a signed-out profile, select **Link a device with QR** and create a
+  request for `bob`. Open its URL in Bob's signed-in profile, explicitly
+  approve, and watch the requesting profile sign in. Revoke that session in
+  **Connected devices**. For a phone on the same network, use the reachable
+  LAN origin in the [quick start](../README.md).
+
 ## Local F-Droid regression fixtures
 
 Use the two original APKs from the regression report. The tests check each

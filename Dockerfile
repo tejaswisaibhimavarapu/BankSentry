@@ -12,7 +12,7 @@ RUN python -m pip install --no-cache-dir -r requirements.txt \
     && useradd --system --user-group banksentry \
     && install -d -o banksentry -g banksentry /data/state
 
-COPY app.py attachment_policy.py model_utils.py ./
+COPY app.py attachment_policy.py model_utils.py ordinary_formats.py ./
 COPY static/ static/
 COPY templates/index.html templates/
 COPY model/apk_random_forest.joblib model/

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'banksentry-static-v3';
+const CACHE_NAME = 'banksentry-static-v4';
 const STATIC = ['/static/style.css', '/static/app.js', '/static/manifest.json', '/static/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -8,7 +8,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    await Promise.all([caches.delete('banksentry-shell-v1'), caches.delete('banksentry-static-v2')]);
+    await Promise.all([caches.delete('banksentry-shell-v1'), caches.delete('banksentry-static-v2'), caches.delete('banksentry-static-v3')]);
     await self.clients.claim();
   })());
 });

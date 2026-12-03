@@ -265,7 +265,9 @@ async function startAuth() {
   if (!response.ok) throw new Error('Session unavailable');
   const currentSession = await response.json();
   csrfToken = currentSession.csrf_token;
+  loginForm.querySelector('[type=submit]').disabled = false;
   if (currentSession.authenticated) await showConversation(currentSession.user);
+  else if (pairingToken && pairingApprovalDialog) authStatus.textContent = 'Sign in to the intended account to review the device link.';
 }
 
 async function showConversation(user) {
@@ -284,6 +286,10 @@ async function showConversation(user) {
     messageStream.innerHTML = '<div class="empty-chat"><h2>No conversations yet</h2><p>Use Start conversation to find someone by username.</p></div>';
   }
   startAutoRefresh();
+  if (pairingToken && pairingApprovalDialog) {
+    document.getElementById('pairingAccount').textContent = '@' + user.username;
+    pairingApprovalDialog.showModal();
+  }
 }
 
 function updateAccount(user) {
@@ -465,7 +471,7 @@ function renderSecurityScan(scan, attachment = null) {
   if (!scan) return '';
   const state = scan.availability === 'unavailable' ? 'unavailable' : scan.decision;
   const labels = {
-    pending: 'Checking', allowed: 'Allowed by policy', blocked: 'Blocked by policy',
+    pending: 'Checking', allowed: scan.ordinary ? 'Ready to download' : 'Allowed by policy', blocked: 'Blocked by policy',
     unverified: 'Couldn’t verify', unavailable: 'Attachment unavailable',
   };
   const reason = state === 'pending'
@@ -492,6 +498,15 @@ function renderSecurityScan(scan, attachment = null) {
 /* =========================================================
    MESSAGE CONTENT
    ========================================================= */
+
+function renderAttachmentPreview(attachment, name) {
+  const source = escapeHtml(attachment.download_url) + '?preview=1';
+  if (attachment.preview_type.startsWith('image/')) {
+    return `<img class="attachment-media" src="${source}" alt="${name}" loading="lazy">`;
+  }
+  const tag = attachment.preview_type.startsWith('audio/') ? 'audio' : 'video';
+  return `<${tag} class="attachment-media" controls preload="metadata" src="${source}" aria-label="${name}"></${tag}>`;
+}
 
 function renderMessageContent(message) {
   const meta =
@@ -547,6 +562,18 @@ function renderMessageContent(message) {
     return `<div class="file-card"><div><strong>${name}</strong><small>Sent</small></div></div>${meta}`;
   }
 
+  if (message.type === 'link' && attachment.parts) {
+    const parts = attachment.parts.map(part => {
+      const text = escapeHtml(part.text);
+      if (!part.scan) return text;
+      if (part.scan.decision === 'allowed' && part.scan.url) {
+        return `<a class="message-link" href="${escapeHtml(part.scan.url)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+      }
+      return `<span class="unsafe-link">${text} <small>(${escapeHtml(part.scan.explanation)})</small></span>`;
+    });
+    return `<p class="message-text">${parts.join('')}</p>${meta}`;
+  }
+
   if (message.type === 'link') {
     const url = attachment.download_url;
     const label = escapeHtml(attachment.url || message.body || 'Shared link');
@@ -562,9 +589,13 @@ function renderMessageContent(message) {
 
   if (message.type === 'attachment') {
     const name = escapeHtml(attachment.name || message.body || 'Attachment');
+    const preview = attachment.download_url && attachment.preview_type
+      ? renderAttachmentPreview(attachment, name)
+      : '';
     const size = attachment.size == null ? '' : `<small>${formatBytes(attachment.size)}</small>`;
     return `
       <div class="file-card"><div><strong>${name}</strong>${size}</div></div>
+      ${preview}
       ${renderSecurityScan(scan, attachment)}
       ${meta}`;
   }
@@ -827,89 +858,53 @@ attachmentBackdrop.addEventListener(
 );
 
 
-document
-  .querySelectorAll(
-    '[data-attachment]'
-  )
-  .forEach(
-    (button) => {
-      button.addEventListener(
-        'click',
-        () => {
-          const action =
-            button.dataset.attachment;
-
-
-          if (
-            action === 'location'
-          ) {
-            shareLocation();
-            return;
-          }
-
-
-          if (
-            action === 'contact'
-          ) {
-            closeAttachmentMenu();
-
-            contactDialog.showModal();
-
-            return;
-          }
-
-
-          if (
-            action === 'poll'
-          ) {
-            closeAttachmentMenu();
-
-            pollDialog.showModal();
-
-            return;
-          }
-
-
-          if (
-            action === 'event'
-          ) {
-            closeAttachmentMenu();
-
-            eventDialog.showModal();
-
-            return;
-          }
-
-
-          closeAttachmentMenu();
-
-
-          if (
-            action === 'camera'
-          ) {
-            openCamera();
-          } else {
-            messageFile.accept =
-              action === 'gallery'
-                ? 'image/*,video/*'
-                : action === 'audio'
-                  ? 'audio/*'
-                  : '.apk,.zip,.txt';
-
-            messageFile.click();
-          }
-        }
-      );
+document.querySelectorAll('[data-attachment]').forEach(button => {
+  button.addEventListener('click', () => {
+    closeAttachmentMenu();
+    const action = button.dataset.attachment;
+    if (action === 'contact') {
+      contactDialog.showModal();
+      return;
     }
-  );
+    messageFile.accept = messageFile.dataset[action] || {document: '.apk,.zip,.txt', gallery: 'image/*,video/*', audio: 'audio/*'}[action];
+    messageFile.click();
+  });
+});
+
+const emojiButton = document.getElementById('emojiButton');
+const emojiPicker = document.getElementById('emojiPicker');
+emojiButton?.addEventListener('click', () => {
+  emojiPicker.hidden = !emojiPicker.hidden;
+  emojiButton.setAttribute('aria-expanded', String(!emojiPicker.hidden));
+});
+emojiPicker?.addEventListener('click', event => {
+  if (!(event.target instanceof HTMLButtonElement)) return;
+  messageInput.setRangeText(event.target.textContent, messageInput.selectionStart, messageInput.selectionEnd, 'end');
+  messageInput.dispatchEvent(new Event('input', {bubbles: true}));
+  emojiButton.click();
+  messageInput.focus();
+});
 
 
 /* =========================================================
    LOGIN
    ========================================================= */
 
+document.querySelectorAll('[data-demo-user]').forEach(button => {
+  button.addEventListener('click', () => {
+    const username = button.dataset.demoUser;
+    document.getElementById('loginUsername').value = username;
+    document.getElementById('loginPassword').value = username + '-local-demo';
+    loginForm.querySelector('[type=submit]').focus();
+    authStatus.textContent = 'Demo credentials entered. Select Sign in.';
+  });
+});
+
 loginForm.addEventListener('submit', async (event) => {
   event.preventDefault();
+  const button = loginForm.querySelector('[type=submit]');
+  button.disabled = true;
+  authStatus.textContent = 'Signing in…';
   try {
     const response = await fetch('/api/auth/login', {
       method: 'POST',
@@ -929,6 +924,98 @@ loginForm.addEventListener('submit', async (event) => {
     await showConversation(data.user);
   } catch {
     authStatus.textContent = 'The sign-in service is unavailable.';
+  } finally {
+    button.disabled = false;
+  }
+});
+
+const pairingToken = document.body.dataset.pairingToken;
+const pairingDialog = document.getElementById('pairingDialog');
+const pairingApprovalDialog = document.getElementById('pairingApprovalDialog');
+const pairingForm = document.getElementById('pairingForm');
+const pairingStatus = document.getElementById('pairingStatus');
+const pairingApprovalForm = document.getElementById('pairingApprovalForm');
+const pairingApprovalStatus = document.getElementById('pairingApprovalStatus');
+const pairingImage = document.getElementById('pairingImage');
+const pairingApprovalLink = document.getElementById('pairingApprovalLink');
+let pairingAttempt = 0;
+
+document.getElementById('pairingLink')?.addEventListener('click', event => {
+  event.preventDefault();
+  pairingDialog.showModal();
+});
+document.querySelectorAll('[data-close-dialog]').forEach(button => {
+  button.addEventListener('click', () => button.closest('dialog').close());
+});
+pairingDialog?.addEventListener('close', () => {
+  pairingAttempt++;
+  pairingImage.hidden = true;
+  pairingApprovalLink.hidden = true;
+  pairingStatus.textContent = '';
+});
+
+pairingForm?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const attempt = ++pairingAttempt;
+  const button = pairingForm.querySelector('[type=submit]');
+  button.disabled = true;
+  pairingImage.hidden = true;
+  pairingApprovalLink.hidden = true;
+  pairingStatus.textContent = 'Creating QR code…';
+  try {
+    const response = await fetch('/api/device-links', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({username: document.getElementById('pairingUsername').value}),
+    });
+    const data = await response.json();
+    if (attempt !== pairingAttempt) return;
+    if (!response.ok) throw new Error(data.error || 'Could not create a QR code.');
+    pairingImage.src = 'data:image/svg+xml;base64,' + data.qr;
+    pairingImage.hidden = false;
+    pairingApprovalLink.href = data.url;
+    pairingApprovalLink.hidden = false;
+    pairingStatus.textContent = 'Waiting for approval. This code expires in ' + data.expires_in + ' seconds.';
+    await claimPairing(data.token, attempt);
+  } catch (error) {
+    if (attempt === pairingAttempt) pairingStatus.textContent = error.message || 'Could not link this device.';
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function claimPairing(token, attempt) {
+  while (attempt === pairingAttempt && pairingDialog.open) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    if (attempt !== pairingAttempt || !pairingDialog.open) return;
+    const response = await fetch('/api/device-links/' + encodeURIComponent(token) + '/claim', {method: 'POST'});
+    if (response.status === 202) continue;
+    const data = await response.json();
+    if (attempt !== pairingAttempt || !pairingDialog.open) return;
+    if (!response.ok) {
+      pairingImage.hidden = true;
+      pairingApprovalLink.hidden = true;
+      throw new Error(data.error || 'Could not link this device.');
+    }
+    csrfToken = data.csrf_token;
+    pairingDialog.close();
+    await showConversation(data.user);
+    return;
+  }
+}
+
+pairingApprovalForm?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = pairingApprovalForm.querySelector('[type=submit]');
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/device-links/' + encodeURIComponent(pairingToken) + '/approve', {method: 'POST'});
+    const data = await response.json();
+    pairingApprovalStatus.textContent = response.ok ? data.message : data.error || 'Could not approve this device.';
+    button.disabled = response.ok;
+  } catch {
+    pairingApprovalStatus.textContent = 'The approval service is unavailable. Please retry.';
+    button.disabled = false;
   }
 });
 

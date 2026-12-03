@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import json
@@ -13,6 +14,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlsplit
+
+import qrcode
+from qrcode.image.svg import SvgPathImage
 
 from flask import Flask, abort, jsonify, render_template, request, send_file, session
 from werkzeug.exceptions import HTTPException
@@ -22,7 +27,8 @@ from werkzeug.utils import secure_filename
 from attachment_policy import (
     MAX_FILE_BYTES, PENDING, POLICY_VERSION, UNVERIFIED, download_allowed, verdict,
 )
-from model_utils import analyze_link, inspect_bytes, model_version, scan_type
+from model_utils import SUPPORTED_TYPES, analyze_link, inspect_bytes, model_version, scan_type, validate_ordinary_bytes
+from ordinary_formats import CONTENT_TYPES, MEDIA_TYPES
 
 BASE_DIR = Path(__file__).resolve().parent
 DEMO_USERS = (
@@ -30,6 +36,8 @@ DEMO_USERS = (
     ("bob", "Bob", "+12025550102", "B", "bob-local-demo"),
 )
 SESSION_AGE = 12 * 60 * 60
+PAIRING_AGE = 120
+CHAT_URL = re.compile(r'https?://[^\s<>]+', re.IGNORECASE)
 UPLOAD_AGE = 24 * 60 * 60
 RETRY_DELAY = 5
 MAX_UPLOAD_BYTES = 128 * 1024 * 1024
@@ -96,6 +104,13 @@ CREATE TABLE IF NOT EXISTS web_sessions (
     created_at REAL NOT NULL, expires_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_web_sessions_user ON web_sessions(user_id);
+CREATE TABLE IF NOT EXISTS device_links (
+    token TEXT PRIMARY KEY,
+    browser_hash TEXT NOT NULL,
+    username TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    approved_user_id TEXT REFERENCES users(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     filename TEXT NOT NULL, size INTEGER NOT NULL, expires_at REAL NOT NULL, removed_at REAL
@@ -186,7 +201,7 @@ def enforce_csrf():
 @app.after_request
 def security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
-    if request.path.startswith(("/api/", "/scan")) or request.path == "/":
+    if request.path.startswith(("/api/", "/scan")) or request.path == "/" or request.path.startswith("/link/"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -202,8 +217,19 @@ def handle_error(error):
 
 
 @app.get("/")
-def index():
-    return render_template("index.html", demo_mode=app.config["DEMO_MODE"])
+@app.get("/link/<token>")
+def index(token=None):
+    response = app.make_response(render_template(
+        "index.html", demo_mode=app.config["DEMO_MODE"], pairing_token=token,
+        max_upload_mib=MAX_FILE_BYTES // (1024 * 1024),
+        file_accept=",".join(SUPPORTED_TYPES),
+        gallery_accept=",".join(ext for ext, kind in SUPPORTED_TYPES.items() if MEDIA_TYPES.get(kind, "").startswith(("image/", "video/"))),
+        audio_accept=",".join(ext for ext, kind in SUPPORTED_TYPES.items() if MEDIA_TYPES.get(kind, "").startswith("audio/")),
+    ))
+    if token:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @app.get("/health")
@@ -296,16 +322,103 @@ def auth_login():
     if not check_password_hash(hashed, password) or not row:
         return jsonify(error="Invalid account credentials."), 401
     user = public_account(row)
+    with get_db() as connection:
+        device_id = create_session(connection, user["id"])
+    return session_response(user, device_id)
+
+
+def create_session(connection, user_id):
     now = time.time()
     device_id = secrets.token_urlsafe(32)
-    with get_db() as connection:
-        connection.execute("DELETE FROM web_sessions WHERE expires_at <= ? OR id = ?", (now, session.get("device_id")))
-        connection.execute(
-            "INSERT INTO web_sessions VALUES (?, ?, ?, ?)", (device_id, user["id"], now, now + SESSION_AGE)
-        )
+    connection.execute("DELETE FROM web_sessions WHERE expires_at <= ? OR id = ?", (now, session.get("device_id")))
+    connection.execute(
+        "INSERT INTO web_sessions VALUES (?, ?, ?, ?)", (device_id, user_id, now, now + SESSION_AGE)
+    )
+    return device_id
+
+
+def session_response(user, device_id):
     session.clear()
     session["device_id"] = device_id
     return jsonify(authenticated=True, user=user, csrf_token=csrf_token())
+
+
+@app.post("/api/device-links")
+def begin_device_link():
+    if current_user():
+        abort(409, description="Sign out to link this browser.")
+    username = normalize_username(json_object().get("username"))
+    if not username:
+        abort(400, description="Enter the username of the account to link.")
+    origin = os.environ.get("BANKSENTRY_PAIRING_ORIGIN") or request.host_url.rstrip("/")
+    try:
+        url = urlsplit(origin)
+        if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+                or url.path not in {"", "/"} or url.query or url.fragment
+                or (app.config["SESSION_COOKIE_SECURE"] and url.scheme != "https")):
+            raise ValueError
+    except ValueError:
+        abort(400, description="Configure a valid BankSentry pairing origin.")
+    browser = session.setdefault("device_link_browser", secrets.token_urlsafe(32))
+    browser_hash = hashlib.sha256(browser.encode()).hexdigest()
+    secret = secrets.token_urlsafe(32)
+    now = time.time()
+    expires_at = now + PAIRING_AGE
+    with get_db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DELETE FROM device_links WHERE expires_at <= ? OR browser_hash = ?", (now, browser_hash))
+        if connection.execute("SELECT COUNT(*) FROM device_links").fetchone()[0] >= 1000:
+            abort(429, description="Too many device link requests. Try again shortly.")
+        connection.execute("INSERT INTO device_links VALUES (?, ?, ?, ?, NULL)",
+                           (secret, browser_hash, username, expires_at))
+    link = origin.rstrip("/") + "/link/" + secret
+    image = BytesIO()
+    qrcode.make(link, image_factory=SvgPathImage).save(image)
+    return jsonify(token=secret, url=link, qr=base64.b64encode(image.getvalue()).decode("ascii"),
+                   expires_in=PAIRING_AGE), 201
+
+
+@app.post("/api/device-links/<token>/approve")
+def approve_device_link(token):
+    user = current_user()
+    if not user:
+        abort(401, description="Sign in on this device before approving.")
+    with get_db() as connection:
+        result = connection.execute(
+            """UPDATE device_links SET approved_user_id = ?
+               WHERE token = ? AND username = ? AND expires_at > ? AND approved_user_id IS NULL""",
+            (user["id"], token, user["username"], time.time()),
+        )
+    if not result.rowcount:
+        abort(409, description="This request expired, was already used, or belongs to another account.")
+    return jsonify(message="Device approved. Return to the requesting browser.")
+
+
+@app.post("/api/device-links/<token>/claim")
+def claim_device_link(token):
+    browser = session.get("device_link_browser")
+    if not browser or current_user():
+        abort(404, description="No active link request in this browser.")
+    browser_hash = hashlib.sha256(browser.encode()).hexdigest()
+    with get_db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        link = connection.execute(
+            "SELECT approved_user_id FROM device_links WHERE token = ? AND browser_hash = ? AND expires_at > ?",
+            (token, browser_hash, time.time()),
+        ).fetchone()
+        if not link:
+            abort(404, description="This link request expired or has already been used.")
+        if not link["approved_user_id"]:
+            return jsonify(pending=True), 202
+        row = connection.execute(
+            """SELECT users.*, account_credentials.username FROM users
+               LEFT JOIN account_credentials ON account_credentials.user_id = users.id WHERE users.id = ?""",
+            (link["approved_user_id"],),
+        ).fetchone()
+        user = public_account(row)
+        connection.execute("DELETE FROM device_links WHERE token = ?", (token,))
+        device_id = create_session(connection, user["id"])
+    return session_response(user, device_id)
 
 
 @app.post("/api/auth/logout")
@@ -545,6 +658,7 @@ def present_attachment(message, receiver):
         "scan_status": result["decision"],
         "download_url": f"/api/download/{message['id']}" if download_allowed(result) else None,
         "audit_url": f"/api/attachments/{message['id']}/audit" if record else None,
+        "preview_type": MEDIA_TYPES.get(result.get("detected_type")) if result.get("ordinary") and download_allowed(result) else None,
     }
 
 
@@ -577,8 +691,13 @@ def api_download(attachment_id):
         audit(connection, attachment_id, "download", identity, "allowed" if allowed else "denied", result)
     if not allowed:
         return jsonify(result), 425 if result["decision"] == PENDING else 403
-    return send_file(BytesIO(data), as_attachment=True, download_name=record["filename"],
-                     mimetype="application/octet-stream", conditional=False)
+    kind = result.get("detected_type")
+    preview = request.args.get("preview") == "1" and result.get("ordinary") and kind in MEDIA_TYPES
+    response = send_file(BytesIO(data), as_attachment=not preview, download_name=record["filename"],
+                         mimetype=CONTENT_TYPES.get(kind, "application/octet-stream") if result.get("ordinary") else "application/octet-stream",
+                         conditional=bool(preview), etag=False)
+    response.headers["Content-Security-Policy"] = "sandbox"
+    return response
 
 
 @app.get("/api/attachments/<attachment_id>/audit")
@@ -622,6 +741,24 @@ def available_chats(user):
     return chats
 
 
+def checked_message_links(body, fallback):
+    parts = []
+    offset = 0
+    for matched in CHAT_URL.finditer(body):
+        link = matched.group().rstrip(".,!?);")
+        if matched.start() > offset:
+            parts.append({"text": body[offset:matched.start()]})
+        parts.append({"text": link, "scan": analyze_link(link)})
+        offset = matched.start() + len(link)
+    if not parts and fallback:
+        if body and body != fallback:
+            parts.append({"text": body + " "})
+        return parts + [{"text": fallback, "scan": analyze_link(fallback)}]
+    if offset < len(body):
+        parts.append({"text": body[offset:]})
+    return parts
+
+
 def visible_messages(user, chat, preview=False):
     with get_db() as connection:
         if chat["id"] == "help-desk":
@@ -648,12 +785,14 @@ def visible_messages(user, chat, preview=False):
             message["attachment"] = {"kind": "link", "status": "sent"}
         elif not preview and message["type"] == "link":
             link = (message["attachment"] or {}).get("url")
-            scan = analyze_link(link)
+            parts = checked_message_links(message["body"], link)
+            scan = next((part["scan"] for part in parts if "scan" in part), analyze_link(link))
             message["blocked"] = not download_allowed(scan)
             message["attachment"] = {
                 "kind": "link", "scan": scan, "url": scan["url"],
                 "download_url": scan["url"] if not message["blocked"] else None,
                 "scan_status": scan["decision"],
+                "parts": parts,
             }
         elif preview:
             message["attachment"] = None
@@ -810,6 +949,13 @@ def api_send():
         data = uploaded.stream.read(MAX_FILE_BYTES + 1)
         if len(data) > MAX_FILE_BYTES:
             abort(413)
+        kind = scan_type(filename)
+        if kind not in SUPPORTED_TYPES.values():
+            abort(415, description="Choose a supported document, image, audio, video, APK or ZIP file.")
+        if kind not in {"apk", "zip"}:
+            validation = validate_ordinary_bytes(data, kind)
+            if not download_allowed(validation):
+                abort(422, description=validation["explanation"])
         token = request.form.get("upload_token")
         if token is not None:
             if not re.fullmatch(r"[0-9a-f]{32}", token):
@@ -821,7 +967,7 @@ def api_send():
         message = commit_attachment(context, filename, data, replayable=token is not None)
         return jsonify(message)
     link = request.form.get("link", "").strip()
-    match = re.search(r"https?://\S+", body, re.IGNORECASE)
+    match = CHAT_URL.search(body)
     if link or match:
         candidate = link or match.group(0).rstrip(".,!?")
         message_type, body, attachment = "link", body or candidate, {"kind": "link", "url": candidate}

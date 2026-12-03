@@ -1513,3 +1513,14 @@ body.messaging-body {
 .auth-link { display: inline-block; margin-top: .85rem; color: #a8f5d9; }
 .form-feedback { margin: 0; color: #ffc4ce; }
 .form-feedback:empty { display: none; }
+
+.attachment-media { display: block; max-width: min(100%, 28rem); max-height: 22rem; margin: 0.45rem 0; border-radius: 0.5rem; }
+audio.attachment-media { width: min(100%, 19rem); }
+.composer-tools { position: relative; }
+.emoji-picker { position: absolute; z-index: 3; bottom: calc(100% + 0.5rem); left: 0; width: max-content; padding: 0.4rem; background: #202c33; border: 1px solid #3b4a54; border-radius: 0.5rem; }
+.emoji-picker button { border: 0; background: transparent; font-size: 1.3rem; cursor: pointer; }
+#pairingImage { background: white; max-width: 100%; object-fit: contain; }
+#pairingApprovalLink { overflow-wrap: anywhere; color: #67e8d2; }
+.unsafe-link { color: #ffce8e; overflow-wrap: anywhere; }
+
+.demo-fill { margin-left: 0.3rem; border: 0; padding: 0; color: #67e8d2; background: transparent; text-decoration: underline; cursor: pointer; }

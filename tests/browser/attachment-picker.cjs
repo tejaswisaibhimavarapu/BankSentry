@@ -100,11 +100,13 @@ const bubble = (account, text) => account.page.locator('.message-bubble').filter
 });
 const input = account => account.page.getByRole('textbox', {name: 'Write a message'});
 
-async function choose(account, file) {
+async function choose(account, file, category = 'File') {
   await account.page.getByRole('button', {name: 'Attach', exact: true}).click();
-  const chooser = account.page.waitForEvent('filechooser');
-  await account.page.getByRole('button', {name: 'File', exact: true}).click();
-  await (await chooser).setFiles(file);
+  const [chooser] = await Promise.all([
+    account.page.waitForEvent('filechooser'),
+    account.page.getByRole('button', {name: category, exact: true}).click(),
+  ]);
+  await chooser.setFiles(file);
 }
 
 async function messages(base, account) {
@@ -368,6 +370,155 @@ test('registered users can send by username and a third account is isolated', {t
     const rows = await (await first.context.request.get(base + '/api/messages/' + firstChat)).json();
     assert.deepEqual(rows.find(row => row.id === id).attachment, {kind: 'file', name: 'alice.zip', status: 'sent'});
     console.log('Three registrations verified. Username lookup, text, ZIP HTTP 200, and third-account isolation passed.');
+  } finally {
+    await browser?.close();
+    const child = flask.child;
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+async function verifyOrdinary(base, sender, receiver, file, category, media) {
+  const name = path.basename(file);
+  const count = sender.requests.length;
+  const [response] = await Promise.all([sender.page.waitForResponse(isSend), choose(sender, file, category)]);
+  assert.equal(response.status(), 200, name + ' upload: ' + await response.text());
+  const {id} = await response.json();
+  await bubble(sender, name).getByText('Sent', {exact: true}).waitFor();
+  assert.equal(sender.requests.length, count + 1);
+  const senderRows = (await messages(base, sender)).filter(row => row.body === name);
+  assert.equal(senderRows.length, 1);
+  assert.deepEqual(senderRows[0].attachment, {kind: 'file', name, status: 'sent'});
+  const card = bubble(receiver, name);
+  await card.getByText('No malware scan performed.', {exact: true}).waitFor();
+  if (media) {
+    const preview = card.locator(media);
+    await preview.waitFor();
+    const supportsCodec = name !== 'sample.mp4' || await preview.evaluate(element => Boolean(element.canPlayType('video/mp4; codecs="avc1.42C00A"')));
+    if (!supportsCodec) media = undefined;
+    else await preview.evaluate(element => new Promise((resolve, reject) => {
+      if (element.naturalWidth || element.readyState >= 1) return resolve();
+      element.addEventListener('load', resolve, {once: true});
+      element.addEventListener('loadedmetadata', resolve, {once: true});
+      element.addEventListener('error', () => reject(new Error('Media preview failed')), {once: true});
+      setTimeout(() => reject(new Error('Media preview timed out')), 10_000);
+    }));
+  }
+  const [downloadEvent] = await Promise.all([
+    receiver.page.waitForEvent('download'),
+    card.getByRole('link', {name: 'Download', exact: true}).click(),
+  ]);
+  assert.equal(downloadEvent.suggestedFilename(), name);
+  assert.deepEqual(fs.readFileSync(await downloadEvent.path()), fs.readFileSync(file));
+  const result = await receiver.context.request.get(base + '/api/download/' + id);
+  assert.equal(result.status(), 200);
+  assert.match(result.headers()['content-disposition'], /^attachment/);
+  assert.deepEqual(await result.body(), fs.readFileSync(file));
+  assert.equal((await sender.context.request.get(base + '/api/download/' + id + '?preview=1')).status(), 404);
+  console.log(JSON.stringify({ordinary: name, picker: category, preview: media || 'download only', upload: 200, download: result.status(), mime: result.headers()['content-type']}));
+}
+
+test('ordinary attachments, emoji, per-URL policy and approved QR sign-in', {timeout: 200_000}, async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-ordinary-'));
+  const fixture = path.join(root, 'tests', 'fixtures', 'androguard-TestActivity.apk');
+  const flask = launchServer(directory, fixture);
+  let browser;
+  try {
+    const base = await flask.ready;
+    browser = await chromium.launch({executablePath: process.env.BANKSENTRY_BROWSER_EXECUTABLE});
+    const alice = await account(browser, base, 'alice', 'bob');
+    const bob = await account(browser, base, 'bob', 'alice');
+    const demo = await browser.newPage();
+    await demo.goto(base);
+    await demo.getByRole('button', {name: 'Use Bob', exact: true}).click();
+    assert.equal(await demo.locator('#loginUsername').inputValue(), 'bob');
+    const [login] = await Promise.all([
+      demo.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/login'),
+      demo.getByRole('button', {name: 'Sign in', exact: true}).click(),
+    ]);
+    assert.equal(login.status(), 200);
+    assert.equal((await login.json()).user.username, 'bob');
+    await demo.close();
+
+    await input(alice).fill('Hello ');
+    await alice.page.getByRole('button', {name: 'Emoji', exact: true}).click();
+    await alice.page.getByRole('button', {name: 'Smile', exact: true}).click();
+    const emojiSent = alice.page.waitForResponse(isSend);
+    await input(alice).press('Enter');
+    assert.equal((await emojiSent).status(), 200);
+    await bubble(bob, 'Hello 😊').waitFor();
+
+    const body = 'See https://example.org/info, avoid https://bit.ly/bank/login/password/otp and https://127.1/.';
+    await input(alice).fill(body);
+    const linkSent = alice.page.waitForResponse(isSend);
+    await input(alice).press('Enter');
+    assert.equal((await linkSent).status(), 200);
+    const flagged = bob.page.locator('.message-bubble').filter({hasText: 'https://bit.ly/bank/login/password/otp'});
+    await flagged.getByRole('link', {name: 'https://example.org/info'}).waitFor();
+    assert.equal(await flagged.getByRole('link').count(), 1);
+    assert.equal(await flagged.getByRole('link').getAttribute('href'), 'https://example.org/info');
+    await flagged.getByText(/heuristic blocking threshold/).waitFor();
+    await flagged.getByText(/valid HTTP/).waitFor();
+
+    for (const ext of ['webm', 'mp4']) {
+      fs.copyFileSync(path.join(root, 'tests', 'fixtures', 'blue-frame.' + ext), path.join(directory, 'sample.' + ext));
+    }
+    for (const ext of ['pdf', 'txt', 'docx', 'xlsx', 'pptx', 'jpg', 'png', 'webp', 'gif', 'wav', 'webm', 'mp4']) {
+      let category = 'File';
+      let media;
+      if (['jpg', 'png', 'webp', 'gif'].includes(ext)) [category, media] = ['Gallery', 'img'];
+      if (['mp4', 'webm'].includes(ext)) [category, media] = ['Gallery', 'video'];
+      if (ext === 'wav') [category, media] = ['Audio', 'audio'];
+      await verifyOrdinary(base, alice, bob, path.join(directory, 'sample.' + ext), category, media);
+    }
+
+    for (const [name, status, reason] of [
+      ['bad.svg', 415, /Choose a supported/],
+      ['invalid.png', 422, /do not match/],
+    ]) {
+      const reply = alice.page.waitForResponse(isSend);
+      await choose(alice, {name, mimeType: 'application/octet-stream', buffer: Buffer.from('Just text')});
+      assert.equal((await reply).status(), status);
+      await alice.page.locator('#composerError').getByText(reason).waitFor();
+      assert.ok(!(await messages(base, alice)).some(row => row.body === name));
+      await alice.page.getByRole('button', {name: 'Remove attachment'}).click();
+    }
+    console.log('Unsupported file HTTP 415 and mismatched PNG HTTP 422. No messages persisted.');
+
+    const beforeLink = await (await bob.context.request.get(base + '/api/devices')).json();
+    const linked = await browser.newContext();
+    const desktop = await linked.newPage();
+    await desktop.goto(base);
+    await desktop.getByRole('link', {name: 'Link a device with QR'}).click();
+    await desktop.getByLabel('Account username').fill('bob');
+    await desktop.getByRole('button', {name: 'Create QR'}).click();
+    const address = desktop.locator('#pairingApprovalLink');
+    await address.waitFor();
+    const link = await address.getAttribute('href');
+    assert.match(link, /^http:\/\/127\.0\.0\.1:\d+\/link\//);
+    await desktop.locator('#pairingImage').evaluate(image => image.decode());
+    assert.equal((await (await linked.request.get(base + '/api/session')).json()).authenticated, false);
+    const approval = await bob.context.newPage();
+    await approval.goto(link);
+    await approval.getByRole('dialog', {name: 'Approve a new device'}).getByText('@bob').waitFor();
+    await approval.getByRole('button', {name: 'Approve device'}).click();
+    await approval.getByText('Device approved. Return to the requesting browser.').waitFor();
+    await desktop.locator('#authScreen').waitFor({state: 'hidden'});
+    assert.equal((await (await linked.request.get(base + '/api/session')).json()).user.username, 'bob');
+    const devices = await (await bob.context.request.get(base + '/api/devices')).json();
+    const newDevice = devices.find(device => !beforeLink.some(previous => previous.id === device.id));
+    assert.ok(newDevice);
+    const session = await (await bob.context.request.get(base + '/api/session')).json();
+    assert.equal((await bob.context.request.delete(base + '/api/devices/' + newDevice.id, {
+      headers: {'X-CSRF-Token': session.csrf_token},
+    })).status(), 200);
+    assert.equal((await linked.request.get(base + '/api/chats')).status(), 401);
+    console.log('QR image rendered. Bob explicitly approved in a second context. Linked account was Bob and revocation returned HTTP 401.');
+    assert.deepEqual([...alice.errors, ...bob.errors], []);
   } finally {
     await browser?.close();
     const child = flask.child;

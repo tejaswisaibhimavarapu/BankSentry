@@ -21,8 +21,12 @@ from androguard.core.dex import DEX
 from loguru import logger
 
 from attachment_policy import (
-    ALLOWED, BLOCKED, EXECUTABLE_SUFFIXES, MAX_FILE_BYTES, SUPPORTED_TYPES, UNVERIFIED, verdict,
+    ALLOWED, BLOCKED, EXECUTABLE_SUFFIXES, MAX_FILE_BYTES, UNVERIFIED, verdict,
 )
+
+from ordinary_formats import OFFICE_PARTS, ORDINARY_TYPES, check_office, check_ordinary
+
+SUPPORTED_TYPES = {".apk": "apk", ".zip": "zip", **ORDINARY_TYPES}
 
 logger.disable("androguard")
 MODEL_PATH = Path(__file__).resolve().parent / "model" / "apk_random_forest.joblib"
@@ -43,7 +47,6 @@ APK_LIMITATION = (
     "Static manifest permissions, intents and DEX method references only. "
     "Runtime behavior, signatures, resources and full Drebin feature parity are outside this inspection."
 )
-TEXT_LIMITATION = "Checks UTF-8 text format only. Text meaning and embedded links are outside this inspection."
 URL_LIMITATION = "URL address heuristics only. BankSentry does not open the page or follow redirects."
 
 
@@ -321,18 +324,52 @@ def _zip_analysis(archive, infos):
                    "zip", ZIP_LIMITATION, embedded_apk_count=len(apks), embedded_results=nested)
 
 
+def _ordinary_verdict(data, kind, detected):
+    if kind in OFFICE_PARTS:
+        require(detected == "zip", "format_mismatch", "Contents do not match the selected Office document format.")
+        count = archive_member_count(data, kind)
+        with zipfile.ZipFile(BytesIO(data)) as archive:
+            infos = preflight(archive, count, kind)
+            require(check_office(archive, infos, kind, EXECUTABLE_SUFFIXES),
+                    "format_mismatch", "The archive is outside the supported Office document format.")
+        explanation = "Office document format validated."
+    else:
+        matches = detected == "text" if kind == "text" else check_ordinary(data, kind)
+        require(matches and not zipfile.is_zipfile(BytesIO(data)), "format_mismatch",
+                "Contents do not match the selected file format, or contain a ZIP archive.")
+        explanation = "File format validated."
+    code = "text_verified" if kind == "text" else "format_validated"
+    return verdict(ALLOWED, code, explanation, kind, "No malware scan performed.", ordinary=True)
+
+
+def validate_ordinary_bytes(data, kind):
+    """Validate upload structure without invoking APK or ZIP inspection."""
+    if len(data) > MAX_FILE_BYTES:
+        return verdict(UNVERIFIED, "file_limit", "Attachment exceeds the inspection size limit.")
+    try:
+        detected = detected_format(data)
+        require(detected != "executable", "unsupported_executable",
+                "This executable format is outside the supported scope.", BLOCKED)
+        return _ordinary_verdict(data, kind, detected)
+    except InspectionStop as stop:
+        return verdict(stop.state, stop.code, stop.reason)
+    except (zipfile.BadZipFile, EOFError, NotImplementedError, zlib.error):
+        return verdict(UNVERIFIED, "invalid_archive", "Office archive contents could not be verified.")
+    except Exception:
+        return verdict(UNVERIFIED, "format_validation_failed", "The server could not verify this file format.")
+
+
 def inspect_bytes(data, declared_type):
+    if declared_type in ORDINARY_TYPES.values():
+        return validate_ordinary_bytes(data, declared_type)
     if len(data) > MAX_FILE_BYTES:
         return verdict(UNVERIFIED, "file_limit", "Attachment exceeds the inspection size limit.")
     detected = detected_format(data)
-    limitation = {"zip": ZIP_LIMITATION, "apk": APK_LIMITATION, "text": TEXT_LIMITATION}.get(declared_type)
+    limitation = {"zip": ZIP_LIMITATION, "apk": APK_LIMITATION}.get(declared_type)
     try:
         require(detected != "executable" and declared_type != "executable", "unsupported_executable",
                 "This executable format is outside the supported scope.", BLOCKED)
         require(declared_type in SUPPORTED_TYPES.values(), "unsupported_type", "This attachment format is outside the supported scope.")
-        if declared_type == "text":
-            require(detected == "text", "format_mismatch", "Contents do not match the declared UTF-8 text format.")
-            return verdict(ALLOWED, "text_verified", "Contents are valid UTF-8 text.", detected, limitation)
         require(detected == "zip", "format_mismatch", "Contents do not match the declared archive format.")
         count = archive_member_count(data, declared_type)
         with zipfile.ZipFile(BytesIO(data)) as archive:

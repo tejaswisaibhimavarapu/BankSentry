@@ -50,7 +50,7 @@ success message. Your chat list starts empty. Select **Start conversation**,
 enter the other user’s exact username, and choose **Open chat**. Usernames are
 case-insensitive. Repeat in a separate profile for the other account.
 
-The public Alice and Bob passwords apply only in local demo mode. See
+Use **Use Alice** or **Use Bob** to fill the displayed demo credentials. The public Alice and Bob passwords apply only in local demo mode. See
 [deployment settings](docs/SECURITY.md) for configuring a private server.
 
 ### Two-user attachment walkthrough
@@ -67,6 +67,37 @@ The public Alice and Bob passwords apply only in local demo mode. See
 For the same scenario over real HTTP with two cookie jars, run
 `python demo.py --verify http://127.0.0.1:5000` while the server is running.
 See the [recording script](docs/DEMO_GUIDE.md) for a short walkthrough.
+
+### Link a browser with QR
+
+On the signed-out browser, select **Link a device with QR**, enter the intended
+username, and select **Create QR**. Open the displayed URL on a second device
+or browser profile already signed in as that user. Review the account name
+and select **Approve device**. The original browser claims the session. The
+request expires after two minutes and can only be claimed once by that
+browser. Use **Connected devices** to revoke the linked session.
+
+For a trusted Wi-Fi demo, set `BANKSENTRY_HOST=0.0.0.0` and set
+`BANKSENTRY_PAIRING_ORIGIN` to the reachable URL, for example
+`http://192.168.1.20:5000`. Use the same URL on both devices and allow the
+local connection through the firewall if needed. The default `127.0.0.1`
+only works on the host. Use HTTPS for a private deployment.
+
+### Chat and attachment formats
+
+| Composer action | Supported formats |
+| --- | --- |
+| File | APK, ZIP, PDF, UTF-8 TXT, DOCX, XLSX, PPTX, and the formats below |
+| Gallery | JPEG, PNG, WebP, animated GIF, MP4, WebM |
+| Audio | PCM WAV |
+| Emoji | Insert an emoji into the current draft |
+
+Selecting a supported file sends it immediately. The limit is **12 MiB**
+per file. Images and GIFs can display in chat. Audio and video use browser
+playback controls where the browser supports the codec, with a download
+link available. Office validation recognizes bounded, macro-free Open XML
+packages. The image validator also limits decoded dimensions and animation
+frames. APKs and ZIPs use separate receiver-side inspection policies.
 
 ## Download boundary
 
@@ -96,7 +127,8 @@ sequenceDiagram
 | Verdict | Meaning |
 | --- | --- |
 | Checking | Server inspection is pending. A direct download request returns 425. |
-| Allowed by policy | The APK score stayed below the threshold or the supported ZIP or text checks passed. The authorized recipient can download. |
+| Allowed by policy | The APK score stayed below the threshold or the supported ZIP checks passed. The authorized recipient can download. |
+| Ready to download | The ordinary file passed its format check. No malware scan performed. |
 | Blocked by policy | Inspection found a policy violation or the APK score reached its threshold. Download returns 403. |
 | Couldn’t verify | Inspection was incomplete, unsupported, or failed. Download returns 403. |
 | Attachment unavailable | The stored bytes are missing, expired, or inaccessible. A tracked attachment returns 403. |
@@ -105,11 +137,11 @@ sequenceDiagram
 
 | Threat | Control |
 | --- | --- |
-| Impersonation and stale browser sessions | Seeded password-based identities, server-validated 12-hour sessions, CSRF protection, individual revocation |
+| Impersonation and stale browser sessions | Password and approved QR sign-in, server-validated 12-hour sessions, CSRF protection, individual revocation |
 | File or decision access outside the intended role | SQLite message-to-attachment lookup by exact ID with recipient authorization for files and per-attachment evidence |
 | Stale verdict or direct download request | Current SHA-256, declared scan type, policy and model key the evidence. The server authorizes and records before sending the checked bytes. |
 | ZIP resource exhaustion or unsafe members | Bounded archive size, directory, member count, compression ratio and APK parser inputs. No filesystem extraction. |
-| Misleading URLs | One validated HTTP(S) address feeds both the heuristics and the link. Blocked and invalid values render as text. |
+| Misleading URLs | Each recognized HTTP(S) URL is validated and scored. Blocked and invalid values render as text with the reason. |
 
 - **ZIP** checks paths, special entries, type, readability and CRC of files, UTF-8
   text and up to five embedded APKs. Unsupported executables block. Other nested
@@ -117,9 +149,13 @@ sequenceDiagram
 - **APK** checks archive structure and uses Androguard to extract supported
   manifest and DEX indicators for the Random Forest. Incomplete parsing is
   unverified. Runtime behavior, signature trust and full feature parity are outside scope.
-- **Plain text** checks the UTF-8 format. Documents, images, video and arbitrary
-  attachments show an unverified verdict. This is a static inspection demo.
-- **URLs** use address heuristics. The application makes no request to the destination.
+- **Ordinary files** get format and size validation. The receiver card shows
+  **No malware scan performed.** Browser previews use the same authorization
+  and exact-byte check as downloads. PDFs, Office files and text download as
+  attachments.
+- **URLs** use phishing heuristics on the address. Links that pass can be opened
+  by the recipient. Heuristics can miss phishing and flag legitimate sites.
+  The application makes no request to the destination.
 
 See [security and deployment](docs/SECURITY.md) and [storage and audit design](docs/ARCHITECTURE.md).
 

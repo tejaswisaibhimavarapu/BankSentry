@@ -75,7 +75,7 @@ def await_verdict(receiver, attachment_id, chat=BOB_CHAT, decision=None):
     pytest.fail(f"Expected verdict {decision}, got {card['scan']}")
 
 
-def test_credentials_csrf_and_removed_pairing(app):
+def test_credentials_csrf_and_legacy_pairing_disabled(app):
     client = app.test_client()
     assert client.post("/api/auth/login", json={}).status_code == 403
     assert post(client, "/api/auth/login", json={"phone": "+12025550102", "token": "old"}).status_code == 401
@@ -463,11 +463,10 @@ def test_exact_local_fdroid_apk_download(users, filename, digest, entries):
     scan = card["scan"]
     assert scan["detected_type"] == "apk" and scan["inspected_dex"] == 1
     assert scan["model_threshold"] == 0.60
-    assert (scan["model_score"] >= scan["model_threshold"]) == (scan["decision"] == BLOCKED)
+    assert scan["decision"] == ALLOWED and scan["model_score"] < scan["model_threshold"]
     response = bob.get(f"/api/download/{attachment_id}")
-    assert response.status_code == (403 if scan["decision"] == BLOCKED else 200)
-    if scan["decision"] == ALLOWED:
-        assert response.data == data
+    assert response.status_code == 200 and response.data == data
+    print(f"{filename}: APK inference score {scan['model_score']}, decision allowed, download HTTP 200")
 
 
 def test_chat_list_is_ordered_by_latest_message_without_exposing_scan_data(users, monkeypatch):
@@ -609,3 +608,98 @@ def test_deployment_rejects_public_demo_password(monkeypatch):
     monkeypatch.setenv("BANKSENTRY_BOB_PASSWORD", "strong deployment test password")
     with pytest.raises(RuntimeError, match="non-demo passwords"):
         banksentry.credentials()
+
+def test_advertised_bob_credentials(app):
+    client = app.test_client()
+    assert b"<code>bob</code> / <code>bob-local-demo</code>" in client.get("/").data
+    assert post(client, "/api/auth/login", json={
+        "username": "BOB", "password": "bob-local-demo",
+    }).json["user"]["username"] == "bob"
+
+
+def test_qr_requires_intended_approval_browser_binding_and_single_use(app, users, monkeypatch):
+    alice, bob = users
+    requester = app.test_client()
+    stranger = app.test_client()
+    assert requester.post("/api/device-links", json={"username": "bob"}).status_code == 403
+    monkeypatch.setenv("BANKSENTRY_PAIRING_ORIGIN", "http://192.168.0.10:5000")
+    response = post(requester, "/api/device-links", json={"username": "BOB"})
+    assert response.status_code == 201
+    token = response.json["token"]
+    link = f"/api/device-links/{token}"
+    assert response.json["url"] == f"http://192.168.0.10:5000/link/{token}"
+    assert requester.get(f"/link/{token}").headers["Referrer-Policy"] == "no-referrer"
+    assert post(requester, link + "/claim").status_code == 202
+    assert post(stranger, link + "/approve").status_code == 401
+    assert post(alice, link + "/approve").status_code == 409
+    assert post(bob, link + "/approve").status_code == 200
+    assert post(bob, link + "/approve").status_code == 409
+    assert post(stranger, link + "/claim").status_code == 404
+    assert post(requester, link + "/claim").json["user"]["username"] == "bob"
+    assert post(requester, link + "/claim").status_code == 404
+    linked = next(device for device in bob.get("/api/devices").json if not device["current"])
+    csrf = bob.get("/api/session").json["csrf_token"]
+    assert bob.delete("/api/devices/" + linked["id"], headers={"X-CSRF-Token": csrf}).status_code == 200
+    assert requester.get("/api/chats").status_code == 401
+    assert bob.get("/api/chats").status_code == 200
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_qr_expires_even_after_approval(app, users, approved):
+    _, bob = users
+    requester = app.test_client()
+    registration = post(requester, "/api/device-links", json={"username": "bob"}).json
+    token = registration["token"]
+    link = f"/api/device-links/{token}"
+    if approved:
+        assert post(bob, link + "/approve").status_code == 200
+    with banksentry.get_db() as connection:
+        connection.execute("UPDATE device_links SET expires_at = 0 WHERE token = ?", (token,))
+    assert post(bob, link + "/approve").status_code == 409
+    assert post(requester, link + "/claim").status_code == 404
+    assert not requester.get("/api/session").json["authenticated"]
+
+
+@pytest.mark.parametrize("name", ["picture.png", "notes.txt", "paper.pdf", "office.docx"])
+def test_renamed_apk_or_zip_is_rejected_before_persistence(users, name):
+    alice, _ = users
+    apk = (Path(__file__).parent / "fixtures" / "androguard-TestActivity.apk").read_bytes()
+    archive = zip_bytes({"ordinary.txt": "Harmless text"})
+    for data in [apk, archive]:
+        response = post(alice, "/api/send", data={"chat_id": ALICE_CHAT, "file": (BytesIO(data), name)})
+        assert response.status_code == 422
+    assert not any(message["body"] == name for message in alice.get(f"/api/messages/{ALICE_CHAT}").json)
+
+
+def test_ordinary_download_uses_type_and_never_previews_documents(users):
+    from PIL import Image
+
+    alice, bob = users
+    image = BytesIO()
+    Image.new("RGB", (16, 24), "blue").save(image, "PNG")
+    png_id = upload(alice, image.getvalue(), "picture.png")
+    text_id = upload(alice, b"Harmless text", "note.txt")
+    for attachment_id, mime, inline in [(png_id, "image/png", True), (text_id, "text/plain", False)]:
+        card = await_verdict(bob, attachment_id, decision=ALLOWED)
+        assert card["scan"]["ordinary"]
+        assert card["scan"]["limitation"] == "No malware scan performed."
+        url = f"/api/download/{attachment_id}?preview=1"
+        assert alice.get(url).status_code == 404
+        response = bob.get(url)
+        assert response.status_code == 200
+        assert response.mimetype == mime
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Content-Disposition"].startswith("inline" if inline else "attachment")
+
+
+def test_message_text_classifies_each_url(users):
+    alice, bob = users
+    body = "See https://example.org/info, avoid https://bit.ly/bank/login/password/otp and https://127.1/."
+    sent = post(alice, "/api/send", data={"chat_id": ALICE_CHAT, "body": body})
+    assert sent.status_code == 200
+    alice_message = alice.get(f"/api/messages/{ALICE_CHAT}").json[-1]
+    bob_message = bob.get(f"/api/messages/{BOB_CHAT}").json[-1]
+    assert alice_message["attachment"] == {"kind": "link", "status": "sent"}
+    parts = bob_message["attachment"]["parts"]
+    assert "".join(part["text"] for part in parts) == body
+    assert [part["scan"]["decision"] for part in parts if "scan" in part] == [ALLOWED, BLOCKED, UNVERIFIED]

@@ -4,16 +4,47 @@ import json
 import os
 import threading
 import time
+import wave
 from pathlib import Path
 from zipfile import ZipFile
 
+from PIL import Image
 from werkzeug.serving import make_server
 
 import app
+from ordinary_formats import OFFICE_NAMESPACES, OFFICE_PARTS, PACKAGE_NS
+
+
+def ordinary_fixtures(directory):
+    image = Image.new("RGB", (64, 48), "blue")
+    for suffix, format_name in [("jpg", "JPEG"), ("png", "PNG"), ("webp", "WEBP"), ("pdf", "PDF")]:
+        image.save(directory / f"sample.{suffix}", format_name)
+    image.save(directory / "sample.gif", save_all=True,
+               append_images=[Image.new("RGB", image.size, "red")], duration=200, loop=0)
+    (directory / "sample.txt").write_text("Harmless browser fixture.", encoding="utf-8")
+    with wave.open(str(directory / "sample.wav"), "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(bytes(8000))
+    for kind, (part, root, subtype) in OFFICE_PARTS.items():
+        with ZipFile(directory / f"sample.{kind}", "w") as archive:
+            namespace = f"http://schemas.openxmlformats.org/{OFFICE_NAMESPACES[kind]}/2006/main"
+            document = {
+                "docx": "<body><p><r><t>Harmless test document</t></r></p></body>",
+                "xlsx": "<sheets/>",
+                "pptx": "<sldIdLst/>",
+            }[kind]
+            archive.writestr(part, f'<{root} xmlns="{namespace}">{document}</{root}>')
+            archive.writestr("[Content_Types].xml",
+                             f'<Types xmlns="{PACKAGE_NS}content-types">'
+                             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                             f'<Override PartName="/{part}" ContentType="application/vnd.openxmlformats-officedocument.{subtype}.main+xml"/></Types>')
+            archive.writestr("_rels/.rels",
+                             f'<Relationships xmlns="{PACKAGE_NS}relationships"><Relationship Id="rId1" Target="{part}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/></Relationships>')
 
 
 def main():
     directory = Path(os.environ["BANKSENTRY_BROWSER_TEST_DIR"])
+    ordinary_fixtures(directory)
     slow_digest = os.environ["BANKSENTRY_TEST_SLOW_DIGEST"]
     for name in ("alice", "bob"):
         with ZipFile(directory / (name + ".zip"), "w") as archive:

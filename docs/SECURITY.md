@@ -52,3 +52,17 @@ you trained yourself. The application does not protect against a compromised
 server or promise generalization to arbitrary malware or future phishing sites.
 Run a newly trained bundle in a restarted app so the model digest and loaded
 classifier change together.
+
+## QR linking and ordinary files
+
+Linking requests expire after two minutes. The requester has a browser-bound
+secret and the signed-in account named in the request must explicitly approve.
+Claiming the approved request consumes it and creates a normal, revocable
+session. For networked deployment set `BANKSENTRY_PAIRING_ORIGIN` to the
+public HTTPS origin. Allow only trusted proxy and host settings.
+
+Ordinary file validation covers format and resource limits. The recipient
+sees **No malware scan performed.** Documents always download as attachments.
+Only recognized raster images, bounded animations, audio, and video can be
+served inline, using the same recipient, SHA-256, and current verdict checks
+as downloads. APK and ZIP policy still requires server-side inspection.

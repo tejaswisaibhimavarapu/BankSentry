@@ -57,8 +57,8 @@ function launchServer(directory, slowFile) {
   return {child, ready, scans};
 }
 
-async function account(browser, base, username, peer) {
-  const context = await browser.newContext();
+async function account(browser, base, username, peer, options) {
+  const context = await browser.newContext(options);
   await context.route('**/*', route => route.request().url().startsWith(base + '/') ? route.continue() : route.abort());
   const page = await context.newPage();
   const requests = [];
@@ -96,8 +96,11 @@ async function account(browser, base, username, peer) {
 
 const isSend = response => new URL(response.url()).pathname === '/api/send' && response.request().method() === 'POST';
 const bubble = (account, text) => account.page.locator('.message-bubble').filter({
-  has: account.page.getByText(text, {exact: true}),
+  has: account.page.getByText(text, {exact: true})
+    .or(account.page.getByAltText(text, {exact: true}))
+    .or(account.page.getByLabel(text, {exact: true})),
 });
+const row = (account, text) => bubble(account, text).locator('..');
 const input = account => account.page.getByRole('textbox', {name: 'Write a message'});
 
 async function choose(account, file, category = 'File') {
@@ -162,7 +165,9 @@ async function sendFile(base, sender, receiver, file, scans, slow = false, expec
   }
   assert.ok(timing.saw_sending && Number.isFinite(timing.selection_to_ack_ms));
   assert.ok(timing.selection_to_request_ms >= 0);
-  await bubble(receiver, name).locator('.security-scan:not(.scan-pending)').waitFor({timeout: 40_000});
+  await row(receiver, name).getByRole('button', {
+    name: expectedDownload === 200 ? 'Allowed by policy' : 'Blocked by policy', exact: true,
+  }).waitFor({timeout: 40_000});
 
   const sent = (await messages(base, sender)).filter(message => message.body === name);
   assert.deepEqual(sent.map(message => message.id), [record.id]);
@@ -188,7 +193,8 @@ async function sendFile(base, sender, receiver, file, scans, slow = false, expec
     const card = bubble(receiver, name);
     await card.getByText('Blocked by policy', {exact: true}).waitFor();
     if (process.env.BANKSENTRY_DEMO_SCREENSHOT) {
-      await card.getByRole('button', {name: 'View decision log'}).click();
+      await row(receiver, name).getByRole('button', {name: 'Blocked by policy'}).click();
+      await receiver.page.getByRole('dialog', {name: 'Security details'}).getByRole('button', {name: 'View decision log'}).click();
       await receiver.page.getByRole('dialog').getByText(/download denied/).waitFor();
       await receiver.page.screenshot({path: process.env.BANKSENTRY_DEMO_SCREENSHOT});
       await receiver.page.getByRole('dialog').getByRole('button', {name: 'Close'}).click();
@@ -353,7 +359,7 @@ test('registered users can send by username and a third account is isolated', {t
     await out.getByText('Sent', {exact: true}).waitFor();
     assert.equal(await out.locator('.security-scan,[data-audit-url],a[download]').count(), 0);
     const incoming = bubble(second, 'alice.zip');
-    await incoming.getByText('Allowed by policy', {exact: true}).waitFor();
+    await incoming.locator('..').getByRole('button', {name: 'Allowed by policy', exact: true}).waitFor();
     const download = '/api/download/' + id;
     const audit = '/api/attachments/' + id + '/audit';
     const result = await second.context.request.get(base + download);
@@ -394,7 +400,10 @@ async function verifyOrdinary(base, sender, receiver, file, category, media) {
   assert.equal(senderRows.length, 1);
   assert.deepEqual(senderRows[0].attachment, {kind: 'file', name, status: 'sent'});
   const card = bubble(receiver, name);
-  await card.getByText('No malware scan performed.', {exact: true}).waitFor();
+  await card.waitFor();
+  await card.locator('.attachment-media, .compact-download').first().waitFor();
+  assert.equal(await card.locator('.security-scan, [data-audit-url]').count(), 0);
+  assert.equal(await card.locator('..').locator('.security-action:visible').count(), 0);
   if (media) {
     const preview = card.locator(media);
     await preview.waitFor();
@@ -408,10 +417,12 @@ async function verifyOrdinary(base, sender, receiver, file, category, media) {
       setTimeout(() => reject(new Error('Media preview timed out')), 10_000);
     }));
   }
-  const [downloadEvent] = await Promise.all([
-    receiver.page.waitForEvent('download'),
-    card.getByRole('link', {name: 'Download', exact: true}).click(),
-  ]);
+  let downloadLink = card.getByRole('link', {name: 'Download', exact: true});
+  if (await card.locator('.attachment-media').count()) {
+    await card.locator('..').getByRole('button', {name: 'More message actions'}).click();
+    downloadLink = receiver.page.getByRole('menuitem', {name: 'Download'});
+  }
+  const [downloadEvent] = await Promise.all([receiver.page.waitForEvent('download'), downloadLink.click()]);
   assert.equal(downloadEvent.suggestedFilename(), name);
   assert.deepEqual(fs.readFileSync(await downloadEvent.path()), fs.readFileSync(file));
   const result = await receiver.context.request.get(base + '/api/download/' + id);
@@ -461,8 +472,11 @@ test('ordinary attachments, emoji, per-URL policy and approved QR sign-in', {tim
     await flagged.getByRole('link', {name: 'https://example.org/info'}).waitFor();
     assert.equal(await flagged.getByRole('link').count(), 1);
     assert.equal(await flagged.getByRole('link').getAttribute('href'), 'https://example.org/info');
-    await flagged.getByText(/heuristic blocking threshold/).waitFor();
-    await flagged.getByText(/valid HTTP/).waitFor();
+    await flagged.locator('..').getByRole('button', {name: 'Blocked by policy'}).click();
+    const details = bob.page.getByRole('dialog', {name: 'Security details'});
+    await details.getByText(/heuristic blocking threshold/).first().waitFor();
+    await details.getByText(/valid HTTP/).waitFor();
+    await bob.page.keyboard.press('Escape');
 
     for (const ext of ['webm', 'mp4']) {
       fs.copyFileSync(path.join(root, 'tests', 'fixtures', 'blue-frame.' + ext), path.join(directory, 'sample.' + ext));
@@ -519,6 +533,183 @@ test('ordinary attachments, emoji, per-URL policy and approved QR sign-in', {tim
     assert.equal((await linked.request.get(base + '/api/chats')).status(), 401);
     console.log('QR image rendered. Bob explicitly approved in a second context. Linked account was Bob and revocation returned HTTP 401.');
     assert.deepEqual([...alice.errors, ...bob.errors], []);
+  } finally {
+    await browser?.close();
+    const child = flask.child;
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+async function chooseMenu(account, text, action, keyboard = false) {
+  const more = row(account, text).getByRole('button', {name: 'More message actions'});
+  if (keyboard) {
+    await more.focus();
+    await more.press('Enter');
+    await account.page.getByRole('menuitem', {name: 'Message info'}).waitFor();
+    assert.equal(await account.page.evaluate(() => document.activeElement.textContent), 'Message info');
+    await account.page.keyboard.press('ArrowDown');
+    assert.equal(await account.page.evaluate(() => document.activeElement.textContent), 'Reply');
+  } else {
+    await more.click();
+  }
+  await account.page.getByRole('menuitem', {name: action, exact: true}).click();
+}
+
+test('compact chat actions, forwarding, private Saved and polling in Chrome', {timeout: 180_000}, async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-message-actions-'));
+  const fixture = path.join(root, 'tests', 'fixtures', 'androguard-TestActivity.apk');
+  const apk = path.join(directory, 'Demo.apk');
+  fs.copyFileSync(fixture, apk);
+  const flask = launchServer(directory, path.join(directory, 'Demo.apk'));
+  let browser;
+  try {
+    const base = await flask.ready;
+    browser = await chromium.launch({executablePath: process.env.BANKSENTRY_BROWSER_EXECUTABLE});
+    const alice = await account(browser, base, 'alice', 'bob');
+    const bob = await account(browser, base, 'bob', 'alice', {hasTouch: true});
+    const docsDirectory = process.env.BANKSENTRY_CHAT_SCREENSHOTS;
+    const photoFile = process.env.BANKSENTRY_CHAT_PHOTO || path.join(directory, 'sample.jpg');
+    const photo = path.basename(photoFile);
+    await sendText(alice, bob, 'Photo from the demo');
+    const photoUpload = alice.page.waitForResponse(isSend);
+    await choose(alice, photoFile, 'Gallery');
+    const photoResponse = await photoUpload;
+    assert.equal(photoResponse.status(), 200);
+    const photoRecord = await photoResponse.json();
+    await bob.page.bringToFront();
+    assert.ok((await messages(base, bob)).find(message => message.id === photoRecord.id));
+    const photoBubble = bubble(bob, photo);
+    const photoButton = photoBubble.getByRole('button', {name: 'Open image preview'});
+    await photoButton.waitFor({timeout: 60_000});
+    await photoBubble.getByAltText(photo).evaluate(image => image.decode());
+    assert.equal(await photoBubble.locator('.security-scan, [data-audit-url], [download]').count(), 0);
+    assert.equal(await row(bob, photo).locator('.security-action:visible').count(), 0);
+    if (docsDirectory) await bob.page.screenshot({path: path.join(docsDirectory, 'chat-photo.png')});
+    await photoButton.click();
+    const preview = bob.page.getByRole('dialog', {name: 'Image preview'});
+    await preview.getByAltText(photo).waitFor();
+    await preview.getByRole('button', {name: 'Close'}).click();
+
+    const uploaded = alice.page.waitForResponse(isSend);
+    await choose(alice, apk);
+    const source = await (await uploaded).json();
+    const apkRow = row(bob, 'Demo.apk');
+    const allowed = apkRow.getByRole('button', {name: 'Allowed by policy'});
+    await allowed.waitFor();
+    assert.equal(await allowed.evaluate(element => element.previousElementSibling.getAttribute('aria-label')), 'Forward');
+    await allowed.focus();
+    await apkRow.locator('.status-hint').waitFor();
+    await allowed.press('Enter');
+    const details = bob.page.getByRole('dialog', {name: 'Security details'});
+    await details.getByText(/threshold.*60\.00%/).first().waitFor();
+    await details.getByRole('button', {name: 'View decision log'}).waitFor();
+    if (docsDirectory) await bob.page.screenshot({path: path.join(docsDirectory, 'chat-inspection.png')});
+    await bob.page.keyboard.press('Escape');
+    assert.equal(await allowed.evaluate(element => document.activeElement === element), true);
+    assert.equal((await alice.context.request.get(base + '/api/download/' + source.id)).status(), 404);
+    assert.equal((await bob.context.request.get(base + '/api/download/' + source.id)).status(), 200);
+    const blockedUpload = alice.page.waitForResponse(isSend);
+    await choose(alice, path.join(directory, 'policy-denied.zip'));
+    const blocked = await (await blockedUpload).json();
+    const blockedRow = row(bob, 'policy-denied.zip');
+    await blockedRow.getByRole('button', {name: 'Blocked by policy'}).click();
+    await details.getByText(/unsupported executable/i).waitFor();
+    assert.ok(await blockedRow.getByRole('button', {name: 'Forward'}).isDisabled());
+    assert.equal(await blockedRow.getByRole('link', {name: 'Download'}).count(), 0);
+    assert.equal((await bob.context.request.get(base + '/api/download/' + blocked.id)).status(), 403);
+    await bob.page.keyboard.press('Escape');
+
+    await apkRow.getByRole('button', {name: 'Forward'}).click();
+    const result = bob.page.waitForResponse(response => response.url().includes('/api/message-actions/') && response.status() === 201);
+    await bob.page.getByRole('dialog', {name: 'Forward message'}).getByRole('button', {name: 'Send forward'}).click();
+    const forwarded = await (await result).json();
+    assert.notEqual(forwarded.id, source.id);
+    const newRow = alice.page.locator(`.message-row[data-message-id="${forwarded.id}"]`);
+    await newRow.getByRole('button', {name: 'Allowed by policy'}).waitFor();
+    const forwardedDownload = await alice.context.request.get(base + '/api/download/' + forwarded.id);
+    assert.equal(forwardedDownload.status(), 200);
+    assert.deepEqual(await forwardedDownload.body(), fs.readFileSync(apk));
+    assert.equal((await bob.context.request.get(base + '/api/download/' + forwarded.id)).status(), 404);
+
+    await sendText(alice, bob, 'Meet by the river');
+    await row(bob, 'Meet by the river').getByRole('button', {name: 'React'}).click();
+    await bob.page.getByRole('button', {name: 'Thumbs up'}).click();
+    await row(alice, 'Meet by the river').locator('.reaction-badges').getByText('👍').waitFor();
+    await chooseMenu(bob, 'Meet by the river', 'Message info');
+    const info = bob.page.getByRole('dialog', {name: 'Message info'});
+    await info.getByText(/Received message/).waitFor();
+    await info.getByRole('button', {name: 'Close'}).click();
+    await chooseMenu(bob, 'Meet by the river', 'Copy');
+    const copyPrompt = bob.page.getByRole('dialog', {name: 'Copy message'});
+    await bob.page.getByText('Message copied.').or(copyPrompt).waitFor();
+    if (await copyPrompt.isVisible()) {
+      assert.equal(await copyPrompt.getByLabel('Message text').inputValue(), 'Meet by the river');
+      await copyPrompt.getByRole('button', {name: 'Close'}).click();
+    }
+    await chooseMenu(bob, 'Meet by the river', 'Reply', true);
+    await bob.page.getByText('Replying to Meet by the river').waitFor();
+    await sendText(bob, alice, 'I will bring a map');
+    await row(alice, 'I will bring a map').getByRole('button', {name: /Meet by the river/}).waitFor();
+    await chooseMenu(bob, 'Meet by the river', 'Save for later');
+    await bob.page.getByText('Saved privately.').waitFor();
+    await bob.page.reload();
+    await bob.page.getByRole('button', {name: 'Saved messages'}).click();
+    let saved = bob.page.getByRole('dialog', {name: 'Saved messages'});
+    await saved.getByLabel('Search saved messages').fill('river');
+    await saved.getByRole('button', {name: 'Search', exact: true}).click();
+    await saved.getByRole('button', {name: /Meet by the river/}).click();
+    const found = row(bob, 'Meet by the river');
+    await found.waitFor();
+    await bob.page.waitForFunction(() => document.activeElement.classList.contains('message-highlight'));
+    assert.deepEqual(await (await alice.context.request.get(base + '/api/saved')).json(), []);
+
+    await bob.page.setViewportSize({width: 390, height: 640});
+    await input(bob).fill('Keep this draft while messages refresh');
+    await input(bob).focus();
+    assert.equal(await input(bob).evaluate(element => document.activeElement === element), true);
+    const watchPoll = () => bob.page.waitForResponse(response => decodeURIComponent(new URL(response.url()).pathname) === bob.messagesPath);
+    await watchPoll();
+    assert.equal(await input(bob).evaluate(element => document.activeElement === element), true);
+    await found.getByRole('button', {name: 'More message actions'}).tap();
+    const openMenu = bob.page.getByRole('menu', {name: 'Message menu'});
+    await openMenu.waitFor();
+    const stream = bob.page.locator('#messageStream');
+    const before = await stream.evaluate(element => element.scrollTop);
+    await watchPoll();
+    await openMenu.waitFor();
+    assert.equal(await stream.evaluate(element => element.scrollTop), before);
+    assert.equal(await input(bob).inputValue(), 'Keep this draft while messages refresh');
+    const menuBox = await openMenu.boundingBox();
+    assert.ok(menuBox.x >= 0 && menuBox.x + menuBox.width <= 390);
+    assert.equal(await stream.evaluate(element => element.scrollWidth === element.clientWidth), true);
+
+    await openMenu.getByRole('menuitem', {name: 'Select'}).click();
+    await bob.page.getByText('1 selected', {exact: true}).waitFor();
+    await row(bob, 'I will bring a map').getByRole('checkbox', {name: 'Select message'}).check();
+    await bob.page.getByText('2 selected', {exact: true}).waitFor();
+    await bob.page.getByRole('button', {name: 'Cancel', exact: true}).click();
+    await chooseMenu(bob, 'Meet by the river', 'Select');
+    await row(bob, 'I will bring a map').getByRole('checkbox', {name: 'Select message'}).check();
+    await bob.page.getByRole('button', {name: 'Delete for me', exact: true}).click();
+    await bob.page.getByRole('dialog', {name: 'Delete for me'}).getByRole('button', {name: 'Delete for me'}).click();
+    await bob.page.getByText('Removed from your chat.').waitFor();
+    await bob.page.reload();
+    await row(bob, 'Demo.apk').first().waitFor();
+    assert.equal(await bubble(bob, 'Meet by the river').count(), 0);
+    assert.equal(await bubble(bob, 'I will bring a map').count(), 0);
+    await bubble(alice, 'Meet by the river').waitFor();
+    await bubble(alice, 'I will bring a map').waitFor();
+    await bob.page.getByRole('button', {name: 'Back to chats'}).click();
+    await bob.page.getByRole('button', {name: 'Saved messages'}).click();
+    saved = bob.page.getByRole('dialog', {name: 'Saved messages'});
+    await saved.getByText('No saved messages found.').waitFor();
+    assert.deepEqual([...alice.errors, ...bob.errors], []);
+    console.log('Compact media, inspected side actions, authorized forwarding, reply, reaction, private Saved, multiselect, reload and narrow keyboard flow passed.');
   } finally {
     await browser?.close();
     const child = flask.child;

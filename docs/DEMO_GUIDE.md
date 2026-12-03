@@ -9,11 +9,11 @@ credentials in the [README](../README.md).
 | --- | --- | --- |
 | 0:00 | Alice’s chat with Bob. Choose **Attach → File** and open each demo ZIP. Show Sending… followed by Sent in Alice’s conversation. | “These fixtures contain plain text. The second ZIP has a filename with an unsupported executable suffix.” |
 | 0:20 | Bob’s chat with Alice. Show Checking on the receiver, wait for Allowed by policy, then download the allowed ZIP. | “Bob’s view triggers inspection. The allowed ZIP passed the supported checks, and the server returned the same bytes Alice uploaded.” |
-| 0:45 | Show the blocked card’s decision log, then open `http://127.0.0.1:5000/api/download/<blocked-id>` in a second tab in Bob’s profile. | “The server denies this request with HTTP 403 even when I open the download URL directly.” |
+| 0:45 | Open the status beside Forward, then show the blocked attachment’s decision log, then open `http://127.0.0.1:5000/api/download/<blocked-id>` in a second tab in Bob’s profile. | “The server denies this request with HTTP 403 even when I open the download URL directly.” |
 | 1:05 | Reopen both decision logs. Point out the scan and download entries, reason codes, content hash and policy version. | “Each download attempt is tied to an attachment and to the evidence available when the request was decided.” |
 
 Use the attachment ID shown in the blocked file’s decision log. The browser
-Network panel shows the HTTP status. For a terminal recording, run
+Network panel shows the HTTP status. The [demo decision log](decision-log.png) shows the audit fields. For a terminal recording, run
 `python demo.py --verify http://127.0.0.1:5000` against the running demo.
 
 
@@ -23,10 +23,10 @@ Network panel shows the HTTP status. For a terminal recording, run
 - Open a PNG or animated GIF via **Attach → Gallery** and a WAV via
   **Attach → Audio**. Bob can preview them and download the uploaded bytes.
 - Open a PDF or Office document via **Attach → File**. Bob can download it and
-  sees **No malware scan performed.**
+  sees a document tile. Ordinary files receive format checks only.
 - Send two URLs in one message, for example `https://example.org/info` and
   `https://bit.ly/bank/login/password/otp`. Bob can click the first. The
-  second stays as text with the heuristic blocking reason. The app does
+  second stays as text. Open the status beside Forward for the heuristic reason. The app does
   not visit either destination.
 - In a signed-out profile, select **Link a device with QR** and create a
   request for `bob`. Open its URL in Bob's signed-in profile, explicitly

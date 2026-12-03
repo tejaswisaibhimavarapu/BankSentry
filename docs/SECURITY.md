@@ -61,8 +61,9 @@ Claiming the approved request consumes it and creates a normal, revocable
 session. For networked deployment set `BANKSENTRY_PAIRING_ORIGIN` to the
 public HTTPS origin. Allow only trusted proxy and host settings.
 
-Ordinary file validation covers format and resource limits. The recipient
-sees **No malware scan performed.** Documents always download as attachments.
+Ordinary file validation covers format and resource limits. These files are
+shown with media previews or document tiles. They receive no malware scan.
+Documents always download as attachments.
 Only recognized raster images, bounded animations, audio, and video can be
 served inline, using the same recipient, SHA-256, and current verdict checks
 as downloads. APK and ZIP policy still requires server-side inspection.

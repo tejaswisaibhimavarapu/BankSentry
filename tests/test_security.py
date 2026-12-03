@@ -703,3 +703,79 @@ def test_message_text_classifies_each_url(users):
     parts = bob_message["attachment"]["parts"]
     assert "".join(part["text"] for part in parts) == body
     assert [part["scan"]["decision"] for part in parts if "scan" in part] == [ALLOWED, BLOCKED, UNVERIFIED]
+
+
+
+def message_action(client, message_id, action, **fields):
+    return post(client, f"/api/message-actions/{message_id}", json={"action": action, **fields})
+
+
+def test_private_saved_replies_reactions_and_soft_deletion(app, users):
+    alice, bob = users
+    stranger = app.test_client()
+    assert register_and_login(stranger, "stranger").status_code == 200
+    sent_id = post(alice, "/api/send", data={"chat_id": ALICE_CHAT, "body": "Fresh rendezvous"}).json["id"]
+    assert message_action(bob, sent_id, "save", saved=True).status_code == 200
+    assert alice.get("/api/saved").json == []
+    assert bob.get("/api/saved?q=RENDEZVOUS").json[0]["id"] == sent_id
+    assert bob.get("/api/saved?q=missing").json == []
+    assert stranger.get("/api/saved").json == []
+    assert message_action(stranger, sent_id, "save", saved=True).status_code == 404
+    assert message_action(stranger, sent_id, "react", reaction="👍").status_code == 404
+    assert message_action(bob, sent_id, "react", reaction="👍").status_code == 200
+    assert alice.get(f"/api/messages/{ALICE_CHAT}").json[-1]["peer_reaction"] == "👍"
+    data = {"chat_id": BOB_CHAT, "body": "On my way", "reply_to": sent_id}
+    answer = post(bob, "/api/send", data=data)
+    assert answer.status_code == 200
+    assert alice.get(f"/api/messages/{ALICE_CHAT}").json[-1]["reply_body"] == "Fresh rendezvous"
+    assert post(bob, "/api/send", data={**data, "chat_id": "help-desk"}).status_code == 404
+    assert post(bob, "/api/message-actions/delete", json={"ids": [sent_id, "invalid"]}).status_code == 404
+    assert bob.get("/api/saved").json[0]["id"] == sent_id
+    assert post(bob, "/api/message-actions/delete", json={"ids": [sent_id]}).status_code == 200
+    assert bob.get("/api/saved").json == []
+    assert [row["id"] for row in bob.get(f"/api/messages/{BOB_CHAT}").json] == [answer.json["id"]]
+    assert bob.get(f"/api/messages/{BOB_CHAT}").json[-1]["reply_body"] is None
+    assert [row["id"] for row in alice.get(f"/api/messages/{ALICE_CHAT}").json] == [sent_id, answer.json["id"]]
+    assert message_action(bob, sent_id, "save", saved=True).status_code == 404
+
+
+def test_forward_requires_recipient_verdict_and_independent_copy(users):
+    alice, bob = users
+    data = zip_bytes({"report.txt": "Harmless attachment"})
+    source = upload(alice, data)
+    assert message_action(alice, source, "forward", chat_id=ALICE_CHAT).status_code == 404
+    assert message_action(bob, source, "forward", chat_id=BOB_CHAT).status_code == 409
+    await_verdict(bob, source, decision=ALLOWED)
+    forwarded = message_action(bob, source, "forward", chat_id=BOB_CHAT)
+    assert forwarded.status_code == 201
+    new_id = forwarded.json["id"]
+    assert new_id != source
+    assert bob.get(f"/api/download/{new_id}").status_code == 404
+    assert alice.get(f"/api/download/{new_id}").status_code == 425
+    await_verdict(alice, new_id, chat=ALICE_CHAT, decision=ALLOWED)
+    assert alice.get(f"/api/download/{new_id}").data == data
+    assert post(bob, "/api/message-actions/delete", json={"ids": [source]}).status_code == 200
+    assert bob.get(f"/api/download/{source}").status_code == 404
+    with banksentry.get_db() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM attachment_audit WHERE attachment_id = ?", (source,)).fetchone()[0]
+    assert alice.get(f"/api/download/{new_id}").data == data
+    for name, files, decision in [
+        ("blocked.zip", {"fixture.sh": "only text"}, BLOCKED),
+        ("unverified.zip", {"fixture.pdf": "only text"}, UNVERIFIED),
+    ]:
+        bad_id = upload(alice, zip_bytes(files), name)
+        await_verdict(bob, bad_id, decision=decision)
+        assert message_action(bob, bad_id, "forward", chat_id=BOB_CHAT).status_code == 409
+
+
+def test_forwarded_url_is_checked_for_new_receiver_only(users):
+    alice, bob = users
+    body = "Avoid https://bit.ly/bank/login/password/otp"
+    message = post(alice, "/api/send", data={"chat_id": ALICE_CHAT, "body": body}).json
+    forwarded = message_action(bob, message["id"], "forward", chat_id=BOB_CHAT)
+    assert forwarded.status_code == 201
+    assert bob.get(f"/api/messages/{BOB_CHAT}").json[-1]["attachment"] == {"kind": "link", "status": "sent"}
+    incoming = alice.get(f"/api/messages/{ALICE_CHAT}").json[-1]
+    assert incoming["id"] != message["id"] and incoming["body"] == body
+    assert incoming["attachment"]["scan_status"] == BLOCKED
+    assert incoming["attachment"]["download_url"] is None

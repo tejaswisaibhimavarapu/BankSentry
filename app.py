@@ -99,6 +99,19 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_participants ON messages(sender_phone, recipient_phone);
 CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id);
+CREATE TABLE IF NOT EXISTS message_user_state (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    saved INTEGER NOT NULL DEFAULT 0,
+    reaction TEXT,
+    PRIMARY KEY(user_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_message_user_state_message ON message_user_state(message_id);
+CREATE TABLE IF NOT EXISTS message_replies (
+    message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS web_sessions (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at REAL NOT NULL, expires_at REAL NOT NULL
@@ -653,6 +666,7 @@ def present_attachment(message, receiver):
     return {
         "kind": "file",
         "name": filename,
+        "format": identity[1],
         "size": record["size"] if record else legacy.get("size"),
         "scan": {**result, "policy_version": identity[2], "model_version": identity[3]},
         "scan_status": result["decision"],
@@ -663,6 +677,7 @@ def present_attachment(message, receiver):
 
 
 def authorized_attachment(connection, attachment_id, user):
+    accessible_message(connection, user, attachment_id)
     row = connection.execute(
         """SELECT a.*, m.sender_phone, m.recipient_phone, m.owner_id, m.chat_id
            FROM attachments a JOIN messages m ON a.id = m.id WHERE a.id = ? AND m.type = 'attachment'""",
@@ -759,17 +774,55 @@ def checked_message_links(body, fallback):
     return parts
 
 
+CHAT_PARTICIPANTS = """(
+    m.chat_id = 'help-desk' AND m.owner_id = ?
+    OR m.chat_id != 'help-desk' AND (m.sender_phone = ? OR m.recipient_phone = ?)
+)"""
+MESSAGE_NOT_HIDDEN = """NOT EXISTS (
+    SELECT 1 FROM message_user_state hidden
+    WHERE hidden.message_id = m.id AND hidden.user_id = ? AND hidden.hidden = 1
+)"""
+REACTIONS = {"👍", "❤️", "😊", "🎉"}
+
+
+def accessible_message(connection, user, message_id):
+    row = connection.execute(
+        f"SELECT m.* FROM messages m WHERE m.id = ? AND {CHAT_PARTICIPANTS} AND {MESSAGE_NOT_HIDDEN}",
+        (message_id, user["id"], user["phone"], user["phone"], user["id"]),
+    ).fetchone()
+    if not row:
+        abort(404)
+    return row
+
+
 def visible_messages(user, chat, preview=False):
     with get_db() as connection:
         if chat["id"] == "help-desk":
-            sql = "FROM messages WHERE owner_id = ? AND chat_id = ? ORDER BY rowid DESC"
+            participant_filter = "m.owner_id = ? AND m.chat_id = ?"
             values = (user["id"], chat["id"])
         else:
-            sql = """FROM messages WHERE (sender_phone = ? AND recipient_phone = ?)
-                     OR (sender_phone = ? AND recipient_phone = ?) ORDER BY rowid DESC"""
+            participant_filter = """((m.sender_phone = ? AND m.recipient_phone = ?)
+                                      OR (m.sender_phone = ? AND m.recipient_phone = ?))"""
             values = (user["phone"], chat["phone"], chat["phone"], user["phone"])
-        fields = "rowid AS activity_order, *" if preview else "*"
-        rows = connection.execute(f"SELECT {fields} {sql}" + (" LIMIT 1" if preview else ""), values).fetchall()
+        fields = "m.rowid AS activity_order, m.*" if preview else """m.*, state.saved,
+            state.reaction AS own_reaction,
+            (SELECT reaction FROM message_user_state other WHERE other.message_id = m.id
+             AND other.user_id != ? AND other.reaction IS NOT NULL LIMIT 1) AS peer_reaction,
+            target.id AS reply_id, substr(target.body, 1, 240) AS reply_body"""
+        if preview:
+            joins = ""
+            params = (*values, user["id"])
+        else:
+            # The target was validated against both endpoints when the reply was sent.
+            joins = """LEFT JOIN message_user_state state ON state.message_id = m.id AND state.user_id = ?
+                       LEFT JOIN message_replies reply ON reply.message_id = m.id
+                       LEFT JOIN messages target ON target.id = reply.target_id AND NOT EXISTS
+                           (SELECT 1 FROM message_user_state h WHERE h.message_id = target.id AND h.user_id = ? AND h.hidden = 1)"""
+            params = (user["id"], user["id"], user["id"], *values, user["id"])
+        rows = connection.execute(
+            f"SELECT {fields} FROM messages m {joins} WHERE {participant_filter} AND {MESSAGE_NOT_HIDDEN} "
+            "ORDER BY m.rowid DESC" + (" LIMIT 1" if preview else ""), params,
+        ).fetchall()
     result = []
     for row in reversed(rows):
         message = dict(row)
@@ -928,19 +981,122 @@ def api_add_contact():
     return jsonify(contact), 201
 
 
+def conversation_context(user, chat_id):
+    chat = next((item for item in available_chats(user) if item["id"] == chat_id), None)
+    if not chat:
+        abort(404)
+    recipient = chat.get("phone")
+    conversation = "dm:" + ":".join(sorted((user["phone"], recipient))) if recipient else chat_id
+    return uuid.uuid4().hex, conversation, user["phone"], recipient, user["id"]
+
+
+@app.post("/api/message-actions/delete")
+def delete_messages_for_me():
+    user = current_user()
+    if not user:
+        abort(401)
+    ids = json_object().get("ids")
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 100 or not all(isinstance(i, str) for i in ids):
+        abort(400, description="Select between 1 and 100 messages.")
+    with get_db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for message_id in set(ids):
+            accessible_message(connection, user, message_id)
+            connection.execute(
+                """INSERT INTO message_user_state(user_id, message_id, hidden) VALUES (?, ?, 1)
+                   ON CONFLICT(user_id, message_id) DO UPDATE SET hidden = 1, saved = 0""",
+                (user["id"], message_id),
+            )
+    return jsonify(deleted=len(set(ids)))
+
+
+@app.post("/api/message-actions/<message_id>")
+def api_message_action(message_id):
+    user = current_user()
+    if not user:
+        abort(401)
+    payload = json_object()
+    action = payload.get("action")
+    if action == "forward":
+        chat_id = payload.get("chat_id")
+        if not isinstance(chat_id, str):
+            abort(400, description="Choose a conversation.")
+        context = conversation_context(user, chat_id)
+        if context[3] is None:
+            abort(400, description="Choose a conversation with another account.")
+        with get_db() as connection:
+            origin = accessible_message(connection, user, message_id)
+            kind = origin["type"]
+            if kind in {"text", "link"}:
+                return jsonify(create_message(connection, context, kind, origin["body"],
+                                               json.loads(origin["attachment_json"] or "null"))), 201
+            if kind != "attachment":
+                abort(409, description="This message cannot be forwarded.")
+            record = authorized_attachment(connection, message_id, user)
+            _, result, data = attachment_verdict(connection, record)
+            if not download_allowed(result):
+                abort(409, description="Only available attachments with current approval can be forwarded.")
+        return jsonify(commit_attachment(context, record["filename"], data, replayable=False)), 201
+    if action not in ("save", "react"):
+        abort(400, description="Choose a supported message action.")
+    if action == "save":
+        value = payload.get("saved")
+        if not isinstance(value, bool):
+            abort(400)
+        column = "saved"
+    else:
+        value = payload.get("reaction")
+        if value is not None and (not isinstance(value, str) or value not in REACTIONS):
+            abort(400, description="Choose a supported reaction.")
+        column = "reaction"
+    with get_db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        accessible_message(connection, user, message_id)
+        connection.execute(
+            f"""INSERT INTO message_user_state(user_id, message_id, {column}) VALUES (?, ?, ?)
+                ON CONFLICT(user_id, message_id) DO UPDATE SET {column} = excluded.{column}""",
+            (user["id"], message_id, value),
+        )
+    return jsonify(ok=True)
+
+
+@app.get("/api/saved")
+def api_saved():
+    user = current_user()
+    if not user:
+        abort(401)
+    query = request.args.get("q", "").strip()[:120]
+    chats = available_chats(user)
+    by_phone = {}
+    for chat in chats:
+        by_phone.setdefault(chat.get("phone"), chat)
+    with get_db() as connection:
+        rows = connection.execute(
+            f"""SELECT m.id, m.chat_id, m.sender_phone, m.recipient_phone,
+                       substr(m.body, 1, 240) AS excerpt, m.created_at
+                FROM messages m JOIN message_user_state state ON state.message_id = m.id
+                WHERE state.user_id = ? AND state.saved = 1 AND state.hidden = 0
+                      AND {CHAT_PARTICIPANTS} AND instr(lower(m.body), lower(?)) > 0
+                ORDER BY m.rowid DESC LIMIT 100""",
+            (user["id"], user["id"], user["phone"], user["phone"], query),
+        ).fetchall()
+    result = []
+    for row in rows:
+        peer = row["recipient_phone"] if row["sender_phone"] == user["phone"] else row["sender_phone"]
+        chat = by_phone.get(None if row["chat_id"] == "help-desk" else peer)
+        if chat:
+            result.append({"id": row["id"], "chat_id": chat["id"], "chat": chat["name"],
+                           "excerpt": row["excerpt"], "created_at": row["created_at"]})
+    return jsonify(result)
+
+
 @app.post("/api/send")
 def api_send():
     user = current_user()
     if not user:
         abort(401)
-    chat_id = request.form.get("chat_id", "help-desk")
-    chat = next((item for item in available_chats(user) if item["id"] == chat_id), None)
-    if not chat:
-        abort(404)
-    recipient = chat.get("phone")
-    message_id = uuid.uuid4().hex
-    conversation = "dm:" + ":".join(sorted((user["phone"], recipient))) if recipient else chat_id
-    context = (message_id, conversation, user["phone"], recipient, user["id"])
+    context = conversation_context(user, request.form.get("chat_id", "help-desk"))
+    _, conversation, _, recipient, _ = context
     body = request.form.get("body", "").strip()
     location = request.form.get("location", "").strip()
     uploaded = request.files.get("file")
@@ -984,8 +1140,20 @@ def api_send():
         message_type, attachment = "text", None
     else:
         return jsonify(error="Write a message or attach a file."), 400
+    reply_to = request.form.get("reply_to")
     with get_db() as connection:
-        return jsonify(create_message(connection, context, message_type, body, attachment))
+        if reply_to:
+            target = accessible_message(connection, user, reply_to)
+            same_chat = (target["chat_id"] == "help-desk") if recipient is None else (
+                target["chat_id"] != "help-desk" and
+                {target["sender_phone"], target["recipient_phone"]} == {user["phone"], recipient}
+            )
+            if not same_chat:
+                abort(404)
+        message = create_message(connection, context, message_type, body, attachment)
+        if reply_to:
+            connection.execute("INSERT INTO message_replies VALUES (?, ?)", (message["id"], reply_to))
+        return jsonify(message)
 
 
 @app.post("/scan-link")

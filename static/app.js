@@ -390,6 +390,7 @@ async function loadMessages(chatId) {
   if (!chat) return;
   if (conversationView !== chatId) {
     conversationView = chatId;
+    resetMessageActions();
     renderedRequest = ++messageRequest;
     messageStream.replaceChildren();
     conversationHeader.innerHTML = `
@@ -411,6 +412,7 @@ async function loadMessages(chatId) {
 
 function renderMessages(messages) {
   if (!Array.isArray(messages)) return;
+  rememberChatMessages(messages);
   if (!messages.length) {
     if (!messageStream.querySelector('.empty-chat')) {
       messageStream.innerHTML = '<div class="empty-chat"><h2>Start a conversation</h2><p>Send a message or attach a file.</p></div>';
@@ -429,23 +431,29 @@ function renderMessages(messages) {
   let changed = false;
 
   for (const message of messages) {
-    const bubble = previous.get(message.id) || document.createElement('article');
+    const row = previous.get(message.id) || createMessageRow(message);
     previous.delete(message.id);
+    const bubble = row.querySelector('.message-bubble');
     const signature = JSON.stringify(message);
     if (renderedMessages.get(bubble) !== signature) {
-      const restoreAuditFocus = bubble.contains(document.activeElement) && document.activeElement.matches('[data-audit-url]');
-      bubble.dataset.messageId = message.id;
+      const button = bubble.contains(document.activeElement) ? document.activeElement : null;
+      const focusAction = button?.dataset.action;
+      const keepMedia = bubble.querySelector('.attachment-media');
       renderedMessages.set(bubble, signature);
-      bubble.className = `message-bubble ${message.sender === 'them' ? 'incoming-message' : 'outgoing-message'}`;
       bubble.innerHTML = renderMessageContent(message);
-      if (restoreAuditFocus) bubble.querySelector('[data-audit-url]')?.focus({preventScroll: true});
+      const nextMedia = bubble.querySelector('.attachment-media');
+      if (keepMedia && nextMedia && keepMedia.getAttribute('src') === nextMedia.getAttribute('src')) {
+        nextMedia.replaceWith(keepMedia);
+      }
+      if (focusAction) bubble.querySelector(`[data-action="${focusAction}"]`)?.focus({preventScroll: true});
       changed = true;
     }
-    if (bubble !== next) {
-      messageStream.insertBefore(bubble, next);
+    updateMessageRow(row, message);
+    if (row !== next) {
+      messageStream.insertBefore(row, next);
       changed = true;
     }
-    next = bubble.nextElementSibling;
+    next = row.nextElementSibling;
   }
   for (const node of previous.values()) {
     node.remove();
@@ -467,48 +475,24 @@ function renderMessages(messages) {
    BANKSENTRY SECURITY SCAN UI
    ========================================================= */
 
-function renderSecurityScan(scan, attachment = null) {
-  if (!scan) return '';
-  const state = scan.availability === 'unavailable' ? 'unavailable' : scan.decision;
-  const labels = {
-    pending: 'Checking', allowed: scan.ordinary ? 'Ready to download' : 'Allowed by policy', blocked: 'Blocked by policy',
-    unverified: 'Couldn’t verify', unavailable: 'Attachment unavailable',
-  };
-  const reason = state === 'pending'
-    ? 'BankSentry is checking this file on the server. Download will be available if it passes.'
-    : scan.explanation;
-  const download = attachment?.download_url && state === 'allowed'
-    ? `<a href="${escapeHtml(attachment.download_url)}" download>Download</a>`
-    : '';
-  const audit = attachment?.audit_url
-    ? `<button type="button" class="audit-button" data-audit-url="${escapeHtml(attachment.audit_url)}">View decision log</button>`
-    : '';
-  return `
-    <div class="security-scan scan-${escapeHtml(state)}">
-      <div class="scan-result" role="status">
-        <strong>${escapeHtml(labels[state] || 'Couldn’t verify')}</strong>
-        <p>${escapeHtml(reason || 'The server could not complete the check.')}</p>
-      </div>
-      ${(scan.indicators || []).map((indicator) => `<p>${escapeHtml(indicator)}</p>`).join('')}
-      ${scan.limitation ? `<p class="scan-scope">${escapeHtml(scan.limitation)}</p>` : ''}
-      ${audit || download ? `<div class="scan-actions">${audit}${download}</div>` : ''}
-    </div>`;
-}
-
-/* =========================================================
-   MESSAGE CONTENT
-   ========================================================= */
-
 function renderAttachmentPreview(attachment, name) {
   const source = escapeHtml(attachment.download_url) + '?preview=1';
   if (attachment.preview_type.startsWith('image/')) {
-    return `<img class="attachment-media" src="${source}" alt="${name}" loading="lazy">`;
+    return `<button class="image-open" type="button" data-action="view" aria-label="Open image preview"><img class="attachment-media" src="${source}" alt="${name}"></button>`;
   }
   const tag = attachment.preview_type.startsWith('audio/') ? 'audio' : 'video';
   return `<${tag} class="attachment-media" controls preload="metadata" src="${source}" aria-label="${name}"></${tag}>`;
 }
 
 function renderMessageContent(message) {
+  const reply = message.reply_id
+    ? `<button class="quoted-message" type="button" data-action="jump">↪ ${escapeHtml(message.reply_body)}</button>` : '';
+  const reactions = [message.own_reaction, message.peer_reaction].filter(Boolean);
+  const badges = reactions.length ? `<small class="reaction-badges" aria-label="Reactions ${reactions.join(' ')}">${reactions.join(' ')}</small>` : '';
+  return reply + renderBubbleBody(message) + badges;
+}
+
+function renderBubbleBody(message) {
   const meta =
     `<small class="message-meta">
       ${escapeHtml(message.created_at || '')}
@@ -569,18 +553,9 @@ function renderMessageContent(message) {
       if (part.scan.decision === 'allowed' && part.scan.url) {
         return `<a class="message-link" href="${escapeHtml(part.scan.url)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
       }
-      return `<span class="unsafe-link">${text} <small>(${escapeHtml(part.scan.explanation)})</small></span>`;
+      return `<span class="unsafe-link">${text} <small>(${part.scan.decision === "blocked" ? "Blocked" : "Couldn’t verify"})</small></span>`;
     });
     return `<p class="message-text">${parts.join('')}</p>${meta}`;
-  }
-
-  if (message.type === 'link') {
-    const url = attachment.download_url;
-    const label = escapeHtml(attachment.url || message.body || 'Shared link');
-    const address = url
-      ? `<a class="message-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
-      : `<strong>${label}</strong>`;
-    return `<div class="link-security-card">${address}${renderSecurityScan(scan)}</div>${meta}`;
   }
 
   /* -------------------------
@@ -589,15 +564,22 @@ function renderMessageContent(message) {
 
   if (message.type === 'attachment') {
     const name = escapeHtml(attachment.name || message.body || 'Attachment');
-    const preview = attachment.download_url && attachment.preview_type
-      ? renderAttachmentPreview(attachment, name)
-      : '';
-    const size = attachment.size == null ? '' : `<small>${formatBytes(attachment.size)}</small>`;
-    return `
-      <div class="file-card"><div><strong>${name}</strong>${size}</div></div>
-      ${preview}
-      ${renderSecurityScan(scan, attachment)}
-      ${meta}`;
+    const state = scan?.availability === 'unavailable' ? 'unavailable' : scan?.decision;
+    const label = {
+      pending: ['apk', 'zip'].includes(attachment.format) ? 'Checking' : 'Preparing attachment',
+      blocked: 'Blocked by policy', unverified: 'Couldn’t verify', unavailable: 'Attachment unavailable',
+    }[state];
+    if (attachment.download_url && attachment.preview_type) {
+      return `${renderAttachmentPreview(attachment, name)}${meta}`;
+    }
+    const details = [attachment.format?.toUpperCase(), attachment.size == null ? null : formatBytes(attachment.size)].filter(Boolean);
+    const download = attachment.download_url
+      ? `<a class="compact-download" data-action="download" href="${escapeHtml(attachment.download_url)}" download>Download</a>` : '';
+    const unavailableReason = (state === 'unavailable' || (!['apk', 'zip'].includes(attachment.format) && label && state !== 'pending'))
+      ? `<small>${escapeHtml(scan.explanation)}</small>` : '';
+    return `<div class="document-tile"><div><strong>${name}</strong><small>${escapeHtml(details.join(' · '))}</small></div>
+      ${download || (label ? `<small class="attachment-state" role="status">${label}</small>` : '')}
+      ${unavailableReason}</div>${meta}`;
   }
 
   /* -------------------------
@@ -644,7 +626,7 @@ function escapeHtml(value) {
 
 function draftFor(chatId) {
   if (!drafts.has(chatId)) {
-    drafts.set(chatId, {text: '', file: null, uploadToken: null, sending: false, error: '', retryable: false, sent: null});
+    drafts.set(chatId, {text: '', reply: null, file: null, uploadToken: null, sending: false, error: '', retryable: false, sent: null});
   }
   return drafts.get(chatId);
 }
@@ -652,6 +634,7 @@ function draftFor(chatId) {
 function renderComposer() {
   const draft = draftFor(activeChat);
   if (messageInput.value !== draft.text) messageInput.value = draft.text;
+  renderReplyDraft(draft.reply);
   const {file, sending, error, retryable, sent} = draft;
   sendButton.disabled = sending || Boolean(file && error && !retryable);
   const sendLabel = file ? (error ? 'Retry attachment' : 'Send attachment') : 'Send message';
@@ -698,7 +681,7 @@ retryAttachment.addEventListener('click', () => sendCurrentMessage());
 async function sendCurrentMessage() {
   const chatId = activeChat;
   const draft = draftFor(chatId);
-  const {file, text} = draft;
+  const {file, text, reply} = draft;
   if (draft.sending || (file && draft.error && !draft.retryable) || (!file && !text.trim())) return;
 
   const formData = new FormData();
@@ -708,6 +691,7 @@ async function sendCurrentMessage() {
     formData.append('upload_token', draft.uploadToken);
   } else {
     formData.append('body', text.trim());
+    if (reply) formData.append('reply_to', reply.id);
   }
 
   draft.sending = true;
@@ -732,8 +716,9 @@ async function sendCurrentMessage() {
         }, 2500);
         draft.file = null;
         draft.uploadToken = null;
-      } else if (draft.text === text) {
-        draft.text = '';
+      } else {
+        if (draft.text === text) draft.text = '';
+        if (draft.reply === reply) draft.reply = null;
       }
     } else if (response.status === 413 && file) {
       draft.error = 'Attachment wasn’t sent. Choose a file of 12 MiB or less.';
@@ -1063,13 +1048,11 @@ createAccountForm.addEventListener('submit', async event => {
 
 const auditDialog = document.getElementById('auditDialog');
 const auditEvents = document.getElementById('auditEvents');
-messageStream.addEventListener('click', async (event) => {
-  const button = event.target.closest('[data-audit-url]');
-  if (!button) return;
+async function openAudit(url) {
   auditEvents.textContent = 'Loading decision log…';
   auditDialog.showModal();
   try {
-    const response = await fetch(button.dataset.auditUrl);
+    const response = await fetch(url);
     if (!response.ok) throw new Error('Audit unavailable');
     const entries = await response.json();
     auditEvents.textContent = entries.length ? entries.map((entry) => [
@@ -1087,7 +1070,7 @@ messageStream.addEventListener('click', async (event) => {
   } catch {
     auditEvents.textContent = 'The decision log is unavailable.';
   }
-});
+}
 
 /* =========================================================
    NEW CHAT

@@ -7,7 +7,11 @@ download was requested. A benign ZIP returns HTTP 200 to the recipient.
 A ZIP containing an unsupported executable member returns HTTP 403 with the
 reason `unsupported_executable` in the decision log.
 
-![Bob’s decision log showing a blocked ZIP and denied download](docs/decision-log.png)
+![Bob’s chat showing an ordinary photo directly in the message bubble](docs/chat-photo.png)
+
+![Bob’s chat showing an inspected APK with its security details open beside Forward](docs/chat-inspection.png)
+
+Photo in the demo chat provided by [NASA Earth Observatory](https://science.nasa.gov/resource/blue-marble-2002/).
 
 ## Windows quick start
 
@@ -59,7 +63,7 @@ Use **Use Alice** or **Use Bob** to fill the displayed demo credentials. The pub
 2. As Alice, open Bob’s seeded chat. Choose **Attach → File**, select a file,
    and choose **Open** to send it. The text draft stays in the composer. Repeat for `allowed.zip` and `blocked.zip`.
 3. Alice sees the filename and **Sent**. As Bob, open Alice’s chat. Download `allowed.zip` after the card shows **Allowed by policy**.
-4. Find the blocked ZIP’s ID under **View decision log** and request
+4. Open the blocked ZIP’s status beside **Forward**, then choose **View decision log** to find its ID and request
    `/api/download/<attachment-id>` in Bob’s session. The server returns HTTP 403.
 5. Reopen the decision logs. The allowed ZIP shows an allowed download and the
    other ZIP shows a denial with `unsupported_executable`.
@@ -99,6 +103,20 @@ link available. Office validation recognizes bounded, macro-free Open XML
 packages. The image validator also limits decoded dimensions and animation
 frames. APKs and ZIPs use separate receiver-side inspection policies.
 
+### Message actions
+
+Open an image or GIF for a larger view and the file details. React or Forward
+beside a message, or open **More message actions** to reply, copy, save, select
+or delete your copy. **Saved messages** in the sidebar searches your own saved
+messages and jumps to the original in the conversation.
+
+Use **Select** and the checkboxes to remove several messages from your chat.
+This updates your own view and preserves the other participant's copy and
+the server's audit evidence. The status beside **Forward** opens inspection
+details for incoming APKs, ZIPs and checked URLs. Forwarding an allowed
+attachment creates a new message and requires a current verdict for its new
+recipient.
+
 ## Download boundary
 
 ```mermaid
@@ -128,7 +146,6 @@ sequenceDiagram
 | --- | --- |
 | Checking | Server inspection is pending. A direct download request returns 425. |
 | Allowed by policy | The APK score stayed below the threshold or the supported ZIP checks passed. The authorized recipient can download. |
-| Ready to download | The ordinary file passed its format check. No malware scan performed. |
 | Blocked by policy | Inspection found a policy violation or the APK score reached its threshold. Download returns 403. |
 | Couldn’t verify | Inspection was incomplete, unsupported, or failed. Download returns 403. |
 | Attachment unavailable | The stored bytes are missing, expired, or inaccessible. A tracked attachment returns 403. |
@@ -149,8 +166,7 @@ sequenceDiagram
 - **APK** checks archive structure and uses Androguard to extract supported
   manifest and DEX indicators for the Random Forest. Incomplete parsing is
   unverified. Runtime behavior, signature trust and full feature parity are outside scope.
-- **Ordinary files** get format and size validation. The receiver card shows
-  **No malware scan performed.** Browser previews use the same authorization
+- **Ordinary files** get format and size validation. No malware scan is performed on ordinary files. Browser previews use the same authorization
   and exact-byte check as downloads. PDFs, Office files and text download as
   attachments.
 - **URLs** use phishing heuristics on the address. Links that pass can be opened

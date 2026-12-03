@@ -1,5 +1,5 @@
-const CACHE_NAME = 'banksentry-static-v4';
-const STATIC = ['/static/style.css', '/static/app.js', '/static/manifest.json', '/static/icon.svg'];
+const CACHE_NAME = 'banksentry-static-v5';
+const STATIC = ['/static/style.css', '/static/app.js', '/static/message-actions.js', '/static/manifest.json', '/static/icon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC)));
@@ -8,7 +8,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    await Promise.all([caches.delete('banksentry-shell-v1'), caches.delete('banksentry-static-v2'), caches.delete('banksentry-static-v3')]);
+    await Promise.all([caches.delete('banksentry-shell-v1'), caches.delete('banksentry-static-v2'), caches.delete('banksentry-static-v3'), caches.delete('banksentry-static-v4')]);
     await self.clients.claim();
   })());
 });
@@ -16,5 +16,5 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== self.location.origin || !STATIC.includes(url.pathname)) return;
-  event.respondWith(fetch(event.request).catch(async () => (await caches.match(event.request)) || Response.error()));
+  event.respondWith(fetch(event.request).catch(async () => (await caches.match(url.pathname)) || Response.error()));
 });

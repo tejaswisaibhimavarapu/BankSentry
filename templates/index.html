@@ -37,7 +37,7 @@
       <aside class="chat-sidebar">
         <header class="chat-sidebar-header">
           <div class="brand-block"><div class="brand-icon">B</div><div><p class="eyebrow">Secure messaging</p><h1>BankSentry</h1></div></div>
-          <div class="sidebar-actions"><button class="icon-button" id="devicesButton" title="Connected devices">⌘</button><button class="icon-button" id="newChatButton" title="Start conversation" aria-label="Start conversation">+</button></div>
+          <div class="sidebar-actions"><button class="icon-button" id="savedButton" type="button" title="Saved messages" aria-label="Saved messages">&#9734;</button><button class="icon-button" id="devicesButton" title="Connected devices">⌘</button><button class="icon-button" id="newChatButton" title="Start conversation" aria-label="Start conversation">+</button></div>
         </header>
         <label class="chat-search"><span>⌕</span><input id="chatSearch" aria-label="Search chats" placeholder="Search chats" /></label>
         <div class="chat-list" id="chatList"></div>
@@ -46,7 +46,15 @@
       </aside>
 
       <section class="conversation-panel">
-        <header class="conversation-header" id="conversationHeader"></header>
+        <div>
+          <header class="conversation-header" id="conversationHeader"></header>
+          <div id="messageSelectionBar" class="message-selection-bar" hidden>
+            <span id="selectionCount" aria-live="polite"></span>
+            <button type="button" id="cancelSelection">Cancel</button>
+            <button type="button" id="deleteSelection">Delete for me</button>
+          </div>
+          <p id="messageActionStatus" role="status" class="message-action-status" hidden></p>
+        </div>
         <div class="message-stream" id="messageStream"></div>
         <div class="attachment-preview hidden" id="attachmentPreview">
           <div class="attachment-selection" id="attachmentSelection" hidden>
@@ -57,7 +65,11 @@
           <p id="composerError" role="alert"></p>
           <button type="button" id="retryAttachment" hidden>Retry upload</button>
         </div>
-        <form class="composer" id="messageForm">
+        <section class="composer-shell">
+          <div id="replyDraft" class="reply-draft" hidden>
+            <span id="replyDraftText"></span><button id="cancelReply" type="button" aria-label="Cancel reply">&#215;</button>
+          </div>
+          <form class="composer" id="messageForm">
           <div class="composer-tools">
             <button type="button" class="tool-button attach-trigger" id="attachButton" title="Attach" aria-label="Attach">＋</button>
             <input id="messageFile" data-document="{{ file_accept }}" data-gallery="{{ gallery_accept }}" data-audio="{{ audio_accept }}" type="file" tabindex="-1" aria-label="Choose a file" />
@@ -70,7 +82,8 @@
           </div>
           <input id="messageInput" aria-label="Write a message" autocomplete="off" placeholder="Write a message" />
           <button type="submit" id="sendButton" class="send-button" aria-label="Send message" title="Send message">➤</button>
-        </form>
+          </form>
+        </section>
       </section>
     </main>
     <div class="attachment-menu-backdrop hidden" id="attachmentBackdrop"></div>
@@ -134,6 +147,14 @@
         <p class="form-feedback" id="contactStatus" role="alert"></p>
       </form>
     </dialog>
+    <div id="messagePopover" class="message-popover" hidden></div>
+    <dialog class="contact-dialog" id="messageActionDialog" aria-labelledby="messageActionTitle">
+      <div class="dialog-card">
+        <button class="dialog-close" id="messageActionClose" type="button" aria-label="Close">&#215;</button>
+        <h2 id="messageActionTitle"></h2>
+        <div id="messageActionBody"></div>
+      </div>
+    </dialog>
     <dialog class="contact-dialog" id="auditDialog">
       <form method="dialog" class="dialog-card">
         <button class="dialog-close" aria-label="Close">×</button>
@@ -183,6 +204,7 @@
         <button class="primary-btn" type="submit">Send event</button>
       </form>
     </dialog>
-    <script src="{{ url_for('static', filename='app.js') }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v='5') }}"></script>
+    <script src="{{ url_for('static', filename='message-actions.js', v='5') }}"></script>
   </body>
 </html>

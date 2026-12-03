@@ -1,0 +1,12 @@
+services:
+  banksentry:
+    build: .
+    ports:
+      - "127.0.0.1:5000:5000"
+    environment:
+      BANKSENTRY_DEMO: "1"
+    volumes:
+      - banksentry-data:/data
+
+volumes:
+  banksentry-data:

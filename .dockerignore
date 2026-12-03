@@ -1,0 +1,25 @@
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+dataset/
+*.log
+.env
+.git/
+.github/
+uploads/
+banksentry.db
+banksentry-public-release.zip
+*.tmp
+*.temp
+*.swp
+*.swo
+PRC-1 ppt.pptx
+PRC1-ppt.pdf
+
+instance/
+.release-venv/
+release/
+*.db-wal
+*.db-shm
+node_modules/

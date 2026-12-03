@@ -1,0 +1,20 @@
+const CACHE_NAME = 'banksentry-static-v3';
+const STATIC = ['/static/style.css', '/static/app.js', '/static/manifest.json', '/static/icon.svg'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC)));
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    await Promise.all([caches.delete('banksentry-shell-v1'), caches.delete('banksentry-static-v2')]);
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin || !STATIC.includes(url.pathname)) return;
+  event.respondWith(fetch(event.request).catch(async () => (await caches.match(event.request)) || Response.error()));
+});

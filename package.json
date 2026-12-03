@@ -1,0 +1,10 @@
+{
+  "name": "banksentry-browser-tests",
+  "private": true,
+  "scripts": {
+    "test:browser": "node --test tests/browser/attachment-picker.cjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

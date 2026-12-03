@@ -1,0 +1,18 @@
+{
+  "name": "BankSentry Secure Messages",
+  "short_name": "BankSentry",
+  "description": "Secure messaging with APK, ZIP, and phishing-link screening.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111b21",
+  "theme_color": "#00a884",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

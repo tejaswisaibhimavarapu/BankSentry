@@ -1,0 +1,61 @@
+{
+  "model": "Random Forest",
+  "model_version": "sha256:e655919a3d0bbb72372063b591e4b8d18f097990f2dbcfe71794591ac4e97fa8",
+  "dataset_sha256": "f1f5f912d870ed1bf4ffdf4572e51f307bc0da907d2605be3fb7ba78958be268",
+  "versions": {
+    "python": "3.12.10",
+    "scikit-learn": "1.7.2",
+    "joblib": "1.6.0",
+    "numpy": "2.2.6",
+    "pandas": "2.3.3",
+    "scipy": "1.15.3"
+  },
+  "seed": 42,
+  "features": 215,
+  "splits": {
+    "train": {
+      "samples": 5105,
+      "benign": 1198,
+      "malicious": 3907,
+      "profiles": 2187
+    },
+    "validation": {
+      "samples": 955,
+      "benign": 250,
+      "malicious": 705,
+      "profiles": 469
+    },
+    "test": {
+      "samples": 1194,
+      "benign": 246,
+      "malicious": 948,
+      "profiles": 469
+    }
+  },
+  "profile_overlap": {
+    "train/validation": 0,
+    "train/test": 0,
+    "validation/test": 0
+  },
+  "threshold": 0.6,
+  "validation_f1": 0.9792412312097352,
+  "test": {
+    "confusion_matrix": [
+      [
+        234,
+        12
+      ],
+      [
+        21,
+        927
+      ]
+    ],
+    "accuracy": 0.9723618090452262,
+    "precision": 0.987220447284345,
+    "recall": 0.9778481012658228,
+    "f1": 0.9825119236883942,
+    "roc_auc": 0.9947021543000241,
+    "fpr": 0.04878048780487805,
+    "fnr": 0.022151898734177215
+  }
+}

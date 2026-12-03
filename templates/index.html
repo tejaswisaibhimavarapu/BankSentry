@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BankSentry Messages</title>
+    <meta name="theme-color" content="#111b21" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  </head>
+  <body class="messaging-body">
+    <section class="auth-screen" id="authScreen">
+      <div class="auth-card">
+        <div class="brand-icon">B</div>
+        <p class="eyebrow">{{ 'Local portfolio demo' if demo_mode else 'BankSentry' }}</p>
+        <h1>Sign in to BankSentry</h1>
+        {% if demo_mode %}
+        <p class="auth-copy">Demo accounts<br /><code>alice</code> / <code>alice-local-demo</code><br /><code>bob</code> / <code>bob-local-demo</code></p>
+        {% endif %}
+        <form id="loginForm" class="auth-form">
+          <label for="loginUsername">Username</label>
+          <input id="loginUsername" required autocomplete="username" />
+          <label for="loginPassword">Password</label>
+          <input id="loginPassword" type="password" required autocomplete="current-password" />
+          <button class="primary-btn" type="submit">Sign in</button>
+        </form>
+        <a class="auth-link" id="createAccountLink" href="#create-account">Create account</a>
+        <p class="auth-status" id="authStatus" role="status"></p>
+      </div>
+    </section>
+    <main class="messenger-shell">
+      <aside class="chat-sidebar">
+        <header class="chat-sidebar-header">
+          <div class="brand-block"><div class="brand-icon">B</div><div><p class="eyebrow">Secure messaging</p><h1>BankSentry</h1></div></div>
+          <div class="sidebar-actions"><button class="icon-button" id="devicesButton" title="Connected devices">⌘</button><button class="icon-button" id="newChatButton" title="Start conversation" aria-label="Start conversation">+</button></div>
+        </header>
+        <label class="chat-search"><span>⌕</span><input id="chatSearch" aria-label="Search chats" placeholder="Search chats" /></label>
+        <div class="chat-list" id="chatList"></div>
+        <footer class="sidebar-footer"><span class="online-dot"></span>Server-side file checks</footer>
+        <button class="account-button" id="accountButton" type="button"><span class="account-avatar" id="accountAvatar">B</span><span><strong id="accountName">Account</strong><small id="accountPhone">Not signed in</small></span><span class="account-more">⋮</span></button>
+      </aside>
+
+      <section class="conversation-panel">
+        <header class="conversation-header" id="conversationHeader"></header>
+        <div class="message-stream" id="messageStream"></div>
+        <div class="attachment-preview hidden" id="attachmentPreview">
+          <div class="attachment-selection" id="attachmentSelection" hidden>
+            <div><strong id="attachmentName"></strong><small id="attachmentSize"></small></div>
+            <button type="button" id="removeAttachment" aria-label="Remove attachment" title="Remove attachment">×</button>
+          </div>
+          <p id="composerStatus" role="status"></p>
+          <p id="composerError" role="alert"></p>
+          <button type="button" id="retryAttachment" hidden>Retry upload</button>
+        </div>
+        <form class="composer" id="messageForm">
+          <div class="composer-tools">
+            <button type="button" class="tool-button attach-trigger" id="attachButton" title="Attach" aria-label="Attach">＋</button>
+            <input id="messageFile" type="file" tabindex="-1" aria-label="Choose a file" />
+            <input id="cameraFile" type="file" tabindex="-1" accept="image/*" capture="environment" />
+          </div>
+          <input id="messageInput" aria-label="Write a message" autocomplete="off" placeholder="Write a message" />
+          <button type="submit" id="sendButton" class="send-button" aria-label="Send message" title="Send message">➤</button>
+        </form>
+      </section>
+    </main>
+    <div class="attachment-menu-backdrop hidden" id="attachmentBackdrop"></div>
+    <section class="attachment-menu" id="attachmentMenu" aria-label="Attachments">
+      <div class="attachment-menu-handle"></div>
+      <p class="attachment-scope">Server inspection supports APK, ZIP and UTF-8 text. The limit is 12 MiB per file.</p>
+      <button type="button" class="attachment-action document-action" data-attachment="document"><span aria-hidden="true">▤</span>File</button>
+      <button type="button" class="attachment-action gallery-action" data-attachment="gallery"><span>▣</span>Gallery</button>
+      <button type="button" class="attachment-action location-action" data-attachment="location"><span>⌖</span>Location</button>
+      <button type="button" class="attachment-action contact-action" data-attachment="contact"><span>●</span>Contact</button>
+      <button type="button" class="attachment-action audio-action" data-attachment="audio"><span>◖</span>Audio</button>
+      <button type="button" class="attachment-action poll-action" data-attachment="poll"><span>☷</span>Poll</button>
+      <button type="button" class="attachment-action event-action" data-attachment="event"><span>▣</span>Event</button>
+      <button type="button" class="attachment-action camera-action" data-attachment="camera"><span>◉</span>Camera</button>
+    </section>
+    <section class="account-menu" id="accountMenu">
+      <strong id="accountMenuName">Account</strong>
+      <small id="accountMenuPhone">Not signed in</small>
+      <button type="button" id="accountSignOut">Sign out</button>
+    </section>
+    <dialog class="contact-dialog" id="createAccountDialog" aria-labelledby="createAccountTitle">
+      <form id="createAccountForm" class="contact-form">
+        <button class="dialog-close" id="createAccountClose" type="button" aria-label="Close">×</button>
+        <h2 id="createAccountTitle">Create account</h2>
+        <label for="registerName">Display name</label>
+        <input id="registerName" required maxlength="80" autocomplete="name" />
+        <label for="registerUsername">Username</label>
+        <input id="registerUsername" required minlength="3" maxlength="32" autocomplete="username" />
+        <label for="registerPassword">Password</label>
+        <input id="registerPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password" />
+        <small>Use at least 12 characters for your password.</small>
+        <button class="primary-btn" type="submit">Create account</button>
+        <p class="form-feedback" id="registerStatus" role="alert"></p>
+      </form>
+    </dialog>
+    <dialog class="contact-dialog" id="contactDialog">
+      <form method="dialog" id="contactForm" class="contact-form">
+        <button class="dialog-close" id="contactClose" type="button" aria-label="Close">×</button>
+        <h2>Start conversation</h2>
+        <label for="contactUsername">Contact username</label>
+        <input id="contactUsername" required maxlength="32" autocomplete="off" />
+        <button class="primary-btn" type="submit">Open chat</button>
+        <p class="form-feedback" id="contactStatus" role="alert"></p>
+      </form>
+    </dialog>
+    <dialog class="contact-dialog" id="auditDialog">
+      <form method="dialog" class="dialog-card">
+        <button class="dialog-close" aria-label="Close">×</button>
+        <h2>Attachment decision log</h2>
+        <pre id="auditEvents" aria-live="polite"></pre>
+      </form>
+    </dialog>
+
+    <dialog class="contact-dialog" id="devicesDialog">
+      <section class="contact-form">
+        <button class="dialog-close" id="devicesClose" type="button" aria-label="Close">×</button>
+        <p class="eyebrow">Account security</p>
+        <h2>Connected devices</h2>
+        <div id="devicesList"></div>
+      </section>
+    </dialog>
+    <dialog class="feature-dialog" id="cameraDialog">
+      <section class="feature-dialog-content">
+        <button class="dialog-close" id="cameraClose" type="button" aria-label="Close">×</button>
+        <p class="eyebrow">Camera</p>
+        <h2>Take a photo</h2>
+        <video id="cameraPreview" autoplay playsinline></video>
+        <canvas id="cameraCanvas" class="hidden"></canvas>
+        <button class="primary-btn" id="captureButton" type="button">Capture photo</button>
+      </section>
+    </dialog>
+    <dialog class="feature-dialog" id="pollDialog">
+      <form class="feature-dialog-content" id="pollForm">
+        <button class="dialog-close" id="pollClose" type="button" aria-label="Close">×</button>
+        <p class="eyebrow">Poll</p>
+        <h2>Create poll</h2>
+        <input id="pollQuestion" required placeholder="Ask a question" />
+        <input class="poll-option" required placeholder="Option 1" />
+        <input class="poll-option" required placeholder="Option 2" />
+        <button class="secondary-button" id="addPollOption" type="button">+ Add option</button>
+        <button class="primary-btn" type="submit">Send poll</button>
+      </form>
+    </dialog>
+    <dialog class="feature-dialog" id="eventDialog">
+      <form class="feature-dialog-content" id="eventForm">
+        <button class="dialog-close" id="eventClose" type="button" aria-label="Close">×</button>
+        <p class="eyebrow">Event</p>
+        <h2>Create event</h2>
+        <input id="eventTitle" required placeholder="Event title" />
+        <input id="eventDate" required type="date" />
+        <input id="eventTime" required type="time" />
+        <button class="primary-btn" type="submit">Send event</button>
+      </form>
+    </dialog>
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+  </body>
+</html>

@@ -1,0 +1,36 @@
+"""Build a BankSentry source archive from an explicit release manifest."""
+
+import argparse
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+ROOT = Path(__file__).resolve().parent
+FILES = (
+    ".dockerignore", ".env.example", ".github/workflows/ci.yml", ".gitignore",
+    "Dockerfile", "README.md", "app.py", "attachment_policy.py", "demo.py",
+    "docker-compose.yml", "model_utils.py", "package.json", "package-lock.json", "package_release.py", "pytest.ini", "requirements.txt", "train_model.py",
+    "docs/ARCHITECTURE.md", "docs/decision-log.png", "docs/DEMO_GUIDE.md", "docs/MODEL_EVALUATION.md", "docs/README.md", "docs/SECURITY.md",
+    "model/apk_random_forest.joblib", "model/grouped_evaluation.json",
+    "static/app.js", "static/icon.svg", "static/manifest.json", "static/service-worker.js", "static/style.css",
+    "templates/index.html", "tests/browser/attachment-picker.cjs", "tests/browser/server.py",
+    "tests/fixtures/Androguard-LICENSE.txt",
+    "tests/fixtures/README.md", "tests/fixtures/androguard-TestActivity.apk", "tests/test_security.py",
+)
+
+
+def package(output):
+    paths = [ROOT / member for member in FILES]
+    for source in paths:
+        if not source.is_file() or source.resolve() != source:
+            raise ValueError(f"Release input must be a regular repository file: {source.relative_to(ROOT)}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(output, "x", compression=ZIP_DEFLATED) as archive:
+        for source in paths:
+            archive.write(source, source.relative_to(ROOT).as_posix())
+    print(f"{output} contains {len(paths)} release files.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    package(parser.parse_args().output)

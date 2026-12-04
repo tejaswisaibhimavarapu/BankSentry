@@ -12,7 +12,7 @@ const {chromium} = require('playwright-core');
 const root = path.resolve(__dirname, '../..');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function launchServer(directory, slowFile, retention = false) {
+function launchServer(directory, slowFile, retention = false, inspection = false) {
   const child = spawn(process.env.BANKSENTRY_PYTHON || 'python', [path.join(__dirname, 'server.py')], {
     cwd: root,
     env: {
@@ -26,7 +26,10 @@ function launchServer(directory, slowFile, retention = false) {
       BANKSENTRY_UPLOAD_FOLDER: path.join(directory, 'attachments'),
       BANKSENTRY_BROWSER_TEST_DIR: directory,
       BANKSENTRY_BROWSER_RETENTION: retention ? '1' : '0',
+      BANKSENTRY_BROWSER_INSPECTION: inspection ? '1' : '0',
+      BANKSENTRY_GIF_CATALOG: inspection ? path.join(directory, 'catalog.json') : '',
       BANKSENTRY_ATTACHMENT_RETENTION_HOURS: '0',
+      BANKSENTRY_TEST_SCAN_DELAY: inspection ? '4' : '2',
       BANKSENTRY_TEST_SLOW_DIGEST: digest(fs.readFileSync(slowFile)),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -459,7 +462,7 @@ test('ordinary attachments, emoji, per-URL policy and approved QR sign-in', {tim
 
     await input(alice).fill('Hello ');
     await alice.page.getByRole('button', {name: 'Emoji', exact: true}).click();
-    await alice.page.getByRole('button', {name: 'Smile', exact: true}).click();
+    await alice.page.getByRole('button', {name: 'smiling face with smiling eyes', exact: true}).click();
     const emojiSent = alice.page.waitForResponse(isSend);
     await input(alice).press('Enter');
     assert.equal((await emojiSent).status(), 200);
@@ -781,8 +784,8 @@ test('durable legacy media, centered actions, and searchable Emoji and GIF picke
     const panel = alice.page.getByRole('dialog', {name: 'Emoji and GIF picker'});
     await toggle.click();
     await panel.getByRole('searchbox', {name: 'Search emoji'}).fill('coffee');
-    await panel.getByRole('button', {name: 'Coffee'}).click();
-    assert.equal(await input(alice).inputValue(), 'A ☕B');
+    await panel.getByRole('button', {name: 'hot beverage'}).click();
+    assert.equal(await input(alice).inputValue(), 'A ☕️B');
     await toggle.click();
     await panel.getByRole('tab', {name: 'GIF'}).click();
     await panel.getByRole('button', {name: 'Celebrate'}).waitFor();
@@ -801,7 +804,7 @@ test('durable legacy media, centered actions, and searchable Emoji and GIF picke
     assert.equal((await gifUpload).status(), 200);
     await bubble(alice, 'wave.gif').getByText('Sent', {exact: true}).waitFor();
     assert.equal(alice.requests.length, before + 1);
-    assert.equal(await input(alice).inputValue(), 'A ☕B');
+    assert.equal(await input(alice).inputValue(), 'A ☕️B');
     const inline = bubble(bob, 'wave.gif').getByAltText('wave.gif');
     await inline.waitFor();
     await inline.evaluate(image => image.decode());
@@ -817,13 +820,13 @@ test('durable legacy media, centered actions, and searchable Emoji and GIF picke
     await panel.getByRole('tab', {name: 'Emoji'}).click();
     await panel.getByRole('searchbox', {name: 'Search emoji'}).fill('');
     await panel.getByRole('button', {name: 'Recent', exact: true}).click();
-    await panel.getByRole('button', {name: 'Coffee'}).waitFor();
+    await panel.getByRole('button', {name: 'hot beverage'}).waitFor();
     await alice.page.keyboard.press('Escape');
     assert.equal(await toggle.evaluate(element => document.activeElement === element), true);
     await alice.page.reload();
     await toggle.click();
     await panel.getByRole('button', {name: 'Recent', exact: true}).click();
-    await panel.getByRole('button', {name: 'Coffee'}).waitFor();
+    await panel.getByRole('button', {name: 'hot beverage'}).waitFor();
     await alice.page.keyboard.press('Escape');
 
     await bob.page.setViewportSize({width: 390, height: 640});
@@ -835,6 +838,175 @@ test('durable legacy media, centered actions, and searchable Emoji and GIF picke
     assert.ok(await row(bob, 'wave.gif').locator('.side-action').first().evaluate(element => element.offsetWidth >= 39));
     assert.deepEqual([...alice.errors, ...bob.errors], []);
     console.log('Recovered APK 200, missing 403, durable ZIP 200, blocked ZIP 403. Side actions centered in both directions; emoji draft, recents, picker polling and confirmed animated GIF delivery verified.');
+  } finally {
+    await browser?.close();
+    const child = flask.child;
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('every incoming inspection row and configured composer catalog in both roles', {timeout: 200_000}, async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-inspection-coverage-'));
+  const fixture = path.join(root, 'tests', 'fixtures', 'androguard-TestActivity.apk');
+  const starter = path.join(root, 'static', 'gifs');
+  const catalog = ['wave', 'celebrate', 'heart', 'laugh', 'wave', 'celebrate'].map((kind, index) => {
+    const file = 'catalog-' + index + '.gif';
+    fs.copyFileSync(path.join(starter, kind + '.gif'), path.join(directory, file));
+    return {file, name: 'Demo ' + kind + ' ' + (index + 1), keywords: 'demo greeting ' + kind, attribution: 'BankSentry · CC0'};
+  });
+  fs.writeFileSync(path.join(directory, 'catalog.json'), JSON.stringify(catalog));
+  const flask = launchServer(directory, fixture, false, true);
+  let browser;
+  try {
+    const base = await flask.ready;
+    browser = await chromium.launch({executablePath: process.env.BANKSENTRY_BROWSER_EXECUTABLE});
+    const alice = await account(browser, base, 'alice', 'bob', {viewport: {width: 1220, height: 1050}});
+    const bob = await account(browser, base, 'bob', 'alice', {viewport: {width: 1220, height: 1050}, hasTouch: true});
+    const screenshots = process.env.BANKSENTRY_PICKER_SCREENSHOTS;
+    const details = account => account.page.getByRole('dialog', {name: 'Security details'});
+    const byId = (account, id) => account.page.locator(`.message-row[data-message-id="${id}"]`);
+    async function file(sender, input) {
+      const [reply] = await Promise.all([sender.page.waitForResponse(isSend), choose(sender, input)]);
+      assert.equal(reply.status(), 200);
+      return (await reply.json()).id;
+    }
+    async function link(sender, body) {
+      await input(sender).fill(body);
+      const [reply] = await Promise.all([sender.page.waitForResponse(isSend), input(sender).press('Enter')]);
+      assert.equal(reply.status(), 200);
+      return (await reply.json()).id;
+    }
+    async function iconAt(target, state) {
+      const icon = target.getByRole('button', {name: state, exact: true});
+      await icon.waitFor({timeout: 60_000});
+      assert.equal(await icon.locator('.inspection-mark').textContent(), '!');
+      const border = await icon.locator('.inspection-mark').evaluate(mark => {
+        const style = getComputedStyle(mark);
+        return [style.borderTopStyle, style.borderTopLeftRadius, mark.parentElement.previousElementSibling.getAttribute('aria-label')];
+      });
+      assert.deepEqual(border, ['solid', '50%', 'Forward']);
+      return icon;
+    }
+    async function inspect(target, receiver, state, reason) {
+      const icon = await iconAt(target, state);
+      await icon.scrollIntoViewIfNeeded();
+      await icon.click();
+      await details(receiver).getByText(reason).first().waitFor();
+      await receiver.page.keyboard.press('Escape');
+    }
+
+    const sentTo = new Map();
+    for (const [sender, receiver, owner] of [[alice, bob, 'alice'], [bob, alice, 'bob']]) {
+      const older = row(receiver, 'History-' + owner + '.apk');
+      await iconAt(older, 'Allowed by policy');
+      const fresh = await file(sender, {name: 'Fresh-' + owner + '.apk', mimeType: 'application/vnd.android.package-archive', buffer: fs.readFileSync(fixture)});
+      await iconAt(byId(receiver, fresh), 'Checking');
+      await iconAt(byId(receiver, fresh), 'Allowed by policy');
+      const goodZip = await file(sender, path.join(directory, 'alice.zip'));
+      const badZip = await file(sender, path.join(directory, 'policy-denied.zip'));
+      const allowed = await link(sender, 'Read https://example.org/handbook');
+      const flagged = await link(sender, 'Avoid https://bit.ly/bank/login/password/otp');
+      const mixed = await link(sender, 'Both https://example.org/help and https://bit.ly/bank/login/password/otp');
+      sentTo.set(sender, {older, receiver, fresh, goodZip, badZip, allowed, flagged, mixed});
+      await receiver.page.bringToFront();
+      await iconAt(byId(receiver, mixed), 'Blocked by policy');
+      await inspect(older, receiver, 'Allowed by policy', /classifier score/);
+      await inspect(byId(receiver, fresh), receiver, 'Allowed by policy', /classifier score/);
+      await inspect(byId(receiver, goodZip), receiver, 'Allowed by policy', /inspected.*files/i);
+      await inspect(byId(receiver, badZip), receiver, 'Blocked by policy', /unsupported executable/i);
+      await inspect(byId(receiver, allowed), receiver, 'Allowed by policy', /below the heuristic/);
+      await inspect(byId(receiver, flagged), receiver, 'Blocked by policy', /reached the heuristic/);
+      await inspect(row(receiver, 'Previously shared https://example.org/' + owner), receiver, 'Allowed by policy', /below the heuristic/);
+      const mixedIcon = await iconAt(byId(receiver, mixed), 'Blocked by policy');
+      await mixedIcon.focus();
+      await mixedIcon.locator('.status-hint').waitFor();
+      await mixedIcon.press('Enter');
+      await details(receiver).locator('.security-detail').filter({hasText: 'https://example.org/help'}).getByText(/below the heuristic/).waitFor();
+      await details(receiver).locator('.security-detail').filter({hasText: 'https://bit.ly/'}).getByText(/reached the heuristic/).waitFor();
+      await receiver.page.keyboard.press('Escape');
+      assert.equal(await byId(receiver, allowed).getByRole('link', {name: 'https://example.org/handbook'}).count(), 1);
+      assert.equal(await byId(receiver, flagged).getByRole('link').count(), 0);
+      assert.equal((await receiver.context.request.get(base + '/api/download/' + badZip)).status(), 403);
+      assert.equal((await receiver.context.request.get(base + '/api/download/' + goodZip)).status(), 200);
+      assert.equal((await sender.context.request.get(base + '/api/download/' + fresh)).status(), 404);
+      await receiver.page.reload();
+      for (const [id, state] of [[fresh, 'Allowed by policy'], [goodZip, 'Allowed by policy'], [badZip, 'Blocked by policy'],
+        [allowed, 'Allowed by policy'], [flagged, 'Blocked by policy'], [mixed, 'Blocked by policy']]) {
+        await iconAt(byId(receiver, id), state);
+        assert.equal(await byId(sender, id).locator('.security-action:visible').count(), 0);
+        const sent = (await messages(base, sender)).find(item => item.id === id);
+        assert.equal(sent.attachment.status, 'sent');
+        for (const field of ['scan', 'download_url', 'audit_url', 'parts']) assert.ok(!(field in sent.attachment));
+      }
+      await iconAt(older, 'Allowed by policy');
+      assert.equal(await receiver.page.locator('.row-incoming .security-action:visible').count(), 8);
+      if (screenshots && receiver === bob) {
+        await receiver.page.locator('#messageStream').evaluate(element => {element.scrollTop = 0;});
+        await receiver.page.screenshot({path: path.join(screenshots, 'inspection-coverage.png')});
+      }
+    }
+    for (const receiver of [alice, bob]) {
+      const original = sentTo.get(receiver === alice ? bob : alice);
+      await byId(receiver, original.fresh).getByRole('button', {name: 'Forward'}).click();
+      const [response] = await Promise.all([
+        receiver.page.waitForResponse(reply => reply.url().includes('/api/message-actions/') && reply.status() === 201),
+        receiver.page.getByRole('button', {name: 'Send forward'}).click(),
+      ]);
+      const forwarded = (await response.json()).id;
+      assert.notEqual(forwarded, original.fresh);
+      const destination = receiver === alice ? bob : alice;
+      await inspect(byId(destination, forwarded), destination, 'Allowed by policy', /classifier score/);
+    }
+
+    const picker = alice.page.getByRole('dialog', {name: 'Emoji and GIF picker'});
+    await input(alice).fill('A B');
+    await input(alice).evaluate(element => element.setSelectionRange(2, 2));
+    await alice.page.getByRole('button', {name: 'Emoji', exact: true}).click();
+    await picker.getByRole('button', {name: 'smiling face with smiling eyes', exact: true}).waitFor();
+    assert.ok(await picker.evaluate(panel => {
+      const right = panel.getBoundingClientRect().right;
+      return ['#pickerSearch', '#pickerResults', '#emojiCategories'].every(
+        selector => panel.querySelector(selector).getBoundingClientRect().right <= right);
+    }));
+    if (screenshots) await alice.page.screenshot({path: path.join(screenshots, 'emoji-grid.png')});
+    await picker.getByRole('searchbox', {name: 'Search emoji'}).fill('greetings');
+    await picker.getByLabel('Skin tone').selectOption('5');
+    await picker.getByRole('button', {name: 'waving hand: dark skin tone', exact: true}).click();
+    assert.equal(await input(alice).inputValue(), 'A 👋🏿B');
+    await alice.page.getByRole('button', {name: 'Emoji', exact: true}).click();
+    await picker.getByRole('tab', {name: 'GIF'}).click();
+    await picker.getByRole('searchbox', {name: 'Search GIFs'}).fill('greeting');
+    await picker.getByRole('button', {name: 'Load more'}).click();
+    await picker.getByRole('button', {name: 'Demo celebrate 6'}).waitFor();
+    assert.equal(await picker.locator('[data-gif]').count(), 6);
+    assert.equal((await picker.getByText('BankSentry · CC0').count()), 6);
+    if (screenshots) {
+      await picker.locator('#pickerResults').evaluate(element => {element.scrollTop = 0;});
+      await alice.page.screenshot({path: path.join(screenshots, 'gif-results.png')});
+    }
+    await picker.getByRole('button', {name: 'Demo wave 1'}).click();
+    await picker.getByAltText('Demo wave 1 preview').evaluate(image => image.decode());
+    const [uploaded] = await Promise.all([
+      alice.page.waitForResponse(isSend), picker.getByRole('button', {name: 'Send GIF'}).click(),
+    ]);
+    assert.equal(uploaded.status(), 200);
+    const inline = byId(bob, (await uploaded.json()).id).getByAltText('catalog-0.gif');
+    await inline.evaluate(image => image.decode());
+    const frames = new Set();
+    for (let index = 0; index < 8 && frames.size < 2; index++) {
+      frames.add(digest(await inline.screenshot()));
+      if (frames.size < 2) await bob.page.waitForTimeout(110);
+    }
+    assert.ok(frames.size > 1);
+    assert.equal(await inline.locator('xpath=ancestor::div[contains(@class,"message-row")]').locator('.security-action:visible').count(), 0);
+    assert.equal(await input(alice).inputValue(), 'A 👋🏿B');
+    assert.deepEqual([...alice.errors, ...bob.errors], []);
+    console.log('Eight independent inspection rows per role, both forwarded APKs, pending transitions, Emoji skin tone, and configured GIF search, pagination and animation verified.');
   } finally {
     await browser?.close();
     const child = flask.child;

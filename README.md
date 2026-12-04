@@ -119,15 +119,29 @@ authorized copy.
 
 ### Composer picker
 
-Open the smiley and choose **Emoji** or **GIF**. Search emojis, browse by
-category, or revisit recent choices stored in this browser. Emoji goes at
-the cursor in your current draft. The operating system’s emoji input also
-works in the composer.
+Open the smiley and choose **Emoji** or **GIF**. Search names and keywords,
+browse the scrollable emoji categories, choose a skin tone where supported,
+or revisit recents stored in this browser. Emoji goes at the cursor in
+your draft. The operating system’s emoji input also works in the composer.
+The [bundled emoji dataset and notices](static/emoji/README.md) credit Emojibase.
 
-Browse or search the animated GIF starter collection, pick a GIF, and confirm
-with **Send GIF**. The upload uses the normal authenticated attachment path
-and keeps the text draft. You can also send a personal GIF through **Gallery**.
-The bundled collection needs no API key or third-party service. [GIF attribution](static/gifs/README.md).
+Browse or search animated GIFs, preview one, and confirm with **Send GIF**.
+The upload uses the normal authenticated attachment path and keeps the
+text draft. Personal GIF upload remains available through **Gallery**.
+
+The bundled [CC0 starter GIFs](static/gifs/README.md) need no API key.
+To use a larger catalog, set `BANKSENTRY_GIF_CATALOG` to the path of a JSON
+file alongside GIFs you have permission to redistribute. The picker
+searches the catalog on your BankSentry server and shows **Load more**
+when additional results are available. The starter collection is the
+fallback when no catalog is configured or it is unavailable. Each entry
+needs a local filename, display name, search keywords, and attribution.
+
+```json
+[
+  {"file": "wave.gif", "name": "Wave", "keywords": "hello greeting", "attribution": "BankSentry · CC0"}
+]
+```
 
 ### Message actions
 

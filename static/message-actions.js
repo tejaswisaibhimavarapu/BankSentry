@@ -8,10 +8,7 @@ const selectionCount = document.getElementById('selectionCount');
 const deleteSelection = document.getElementById('deleteSelection');
 const replyDraft = document.getElementById('replyDraft');
 const replyDraftText = document.getElementById('replyDraftText');
-const messageIcons = {
-  react: '☺', forward: '↪', more: '⋯', pending: '◷',
-  allowed: '✓', blocked: '⊘', unverified: '?', unavailable: '!',
-};
+const messageIcons = {react: '☺', forward: '↪', more: '⋯'};
 const messageLabels = {
   pending: 'Checking', allowed: 'Allowed by policy', blocked: 'Blocked by policy',
   unverified: 'Couldn’t verify', unavailable: 'Attachment unavailable',
@@ -26,9 +23,10 @@ function scanDetails(message) {
   const attachment = message.attachment;
   if (!attachment || message.sender === 'me') return [];
   if (message.type === 'link') {
-    return (attachment.parts || []).filter(part => part.scan).map(part => ({...part.scan, address: part.text}));
+    const checked = (attachment.parts || []).filter(part => part.scan).map(part => ({...part.scan, address: part.text}));
+    return checked.length || !attachment.scan ? checked : [{...attachment.scan, address: attachment.url || ''}];
   }
-  return ['apk', 'zip'].includes(attachment.format) && attachment.scan ? [attachment.scan] : [];
+  return message.type === 'attachment' && ['apk', 'zip'].includes(attachment.format) && attachment.scan ? [attachment.scan] : [];
 }
 
 function scanState(scan) {
@@ -75,7 +73,7 @@ function updateMessageRow(row, message) {
     if (security.dataset.reason !== scan.explanation || security.dataset.state !== state) {
       security.dataset.reason = scan.explanation || '';
       security.dataset.state = state;
-      security.innerHTML = `<span aria-hidden="true">${messageIcons[state]}</span><span class="status-hint" aria-hidden="true">${escapeHtml(scan.explanation || '')}</span>`;
+      security.innerHTML = `<span class="inspection-mark" aria-hidden="true">!</span><span class="status-hint" aria-hidden="true">${escapeHtml(scan.explanation || '')}</span>`;
     }
   }
 }

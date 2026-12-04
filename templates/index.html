@@ -73,7 +73,7 @@
           <div class="composer-tools">
             <button type="button" class="tool-button attach-trigger" id="attachButton" title="Attach" aria-label="Attach">＋</button>
             <input id="messageFile" data-document="{{ file_accept }}" data-gallery="{{ gallery_accept }}" data-audio="{{ audio_accept }}" type="file" tabindex="-1" aria-label="Choose a file" />
-            <button type="button" class="tool-button" id="emojiButton" title="Emoji and GIF picker" aria-label="Emoji" aria-description="Open the emoji and GIF picker" aria-haspopup="dialog" aria-expanded="false" aria-controls="emojiPicker">&#9786;</button>
+            <button type="button" class="tool-button" id="emojiButton" disabled title="Emoji and GIF picker" aria-label="Emoji" aria-description="Open the emoji and GIF picker" aria-haspopup="dialog" aria-expanded="false" aria-controls="emojiPicker">&#9786;</button>
             <section id="emojiPicker" class="composer-picker" role="dialog" aria-label="Emoji and GIF picker" hidden>
               <div class="picker-header">
                 <div role="tablist" aria-label="Composer picker">
@@ -84,9 +84,18 @@
               </div>
               <div id="pickerContent" role="tabpanel" aria-labelledby="emojiTab">
                 <input id="pickerSearch" type="search" aria-label="Search emoji" placeholder="Search emoji" autocomplete="off" />
+                <label id="toneControl" class="picker-tone">Skin tone
+                  <select id="emojiTone">
+                    <option value="0">Default</option><option value="1">Light</option>
+                    <option value="2">Medium-light</option><option value="3">Medium</option>
+                    <option value="4">Medium-dark</option><option value="5">Dark</option>
+                  </select>
+                </label>
                 <div id="emojiCategories" class="picker-categories" aria-label="Emoji categories"></div>
                 <div id="pickerResults" class="picker-results"></div>
+                <button type="button" id="gifMore" hidden>Load more</button>
                 <div id="gifConfirmation" class="gif-confirmation" hidden>
+                  <img id="gifPreview" alt="" width="56" height="44">
                   <span id="gifConfirmationText"></span>
                   <button type="button" id="cancelGif">Cancel</button>
                   <button type="button" id="confirmGif">Send GIF</button>
@@ -220,8 +229,8 @@
         <button class="primary-btn" type="submit">Send event</button>
       </form>
     </dialog>
-    <script src="{{ url_for('static', filename='app.js', v='6') }}"></script>
-    <script src="{{ url_for('static', filename='message-actions.js', v='6') }}"></script>
-    <script src="{{ url_for('static', filename='composer-picker.js', v='6') }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v='7') }}"></script>
+    <script src="{{ url_for('static', filename='message-actions.js', v='7') }}"></script>
+    <script src="{{ url_for('static', filename='composer-picker.js', v='7') }}"></script>
   </body>
 </html>

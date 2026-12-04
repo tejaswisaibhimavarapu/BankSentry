@@ -812,3 +812,42 @@ def test_forwarded_url_is_checked_for_new_receiver_only(users):
     assert incoming["id"] != message["id"] and incoming["body"] == body
     assert incoming["attachment"]["scan_status"] == BLOCKED
     assert incoming["attachment"]["download_url"] is None
+
+
+def test_configured_gif_catalog_search_download_and_auth(app, users, tmp_path, monkeypatch):
+    import json
+    alice, _ = users
+    gif = (Path(app.static_folder) / "gifs" / "wave.gif").read_bytes()
+    entries = []
+    for index in range(6):
+        name = f"demo-{index}.gif"
+        (tmp_path / name).write_bytes(gif)
+        entries.append(dict(file=name, name=f"Demo {index}", keywords="greeting wave", attribution="BankSentry CC0"))
+    entries.append(dict(file="../forbidden.gif", name="Bad", keywords="greeting", attribution="invalid"))
+    manifest = tmp_path / "catalog.json"
+    manifest.write_text(json.dumps(entries), encoding="utf-8")
+    monkeypatch.setitem(app.config, "GIF_CATALOG", str(manifest))
+    assert app.test_client().get("/api/gifs").status_code == 401
+    page = alice.get("/api/gifs?q=GREETING").json
+    assert page["configured"] and len(page["items"]) == 4 and page["next_offset"] == 4
+    rest = alice.get("/api/gifs?q=greeting&offset=4").json
+    assert len(rest["items"]) == 2 and rest["next_offset"] is None
+    assert alice.get("/api/gifs?q=missing").json["items"] == []
+    assert alice.get("/api/gifs/forbidden.gif").status_code == 404
+    assert app.test_client().get(page["items"][0]["url"]).status_code == 401
+    response = alice.get(page["items"][0]["url"])
+    assert response.mimetype == "image/gif" and response.data == gif
+
+
+def test_old_text_only_url_becomes_checked_without_leaking_to_sender(users):
+    alice, bob = users
+    message_id = "e" * 32
+    sender, receiver = (banksentry.DEMO_USERS[index][2] for index in (0, 1))
+    body = "Old link https://example.org/info"
+    with banksentry.get_db() as db:
+        banksentry.create_message(db, (message_id, "dm:legacy", sender, receiver, "banksentry:alice"), "text", body)
+    incoming = bob.get(f"/api/messages/{BOB_CHAT}").json[-1]
+    outgoing = alice.get(f"/api/messages/{ALICE_CHAT}").json[-1]
+    assert incoming["id"] == message_id and incoming["type"] == "link"
+    assert incoming["attachment"]["parts"][-1]["scan"]["decision"] == ALLOWED
+    assert outgoing["attachment"] == {"kind": "link", "status": "sent"}

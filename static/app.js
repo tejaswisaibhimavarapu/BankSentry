@@ -423,7 +423,8 @@ function renderMessages(messages) {
   messageStream.querySelector('.empty-chat')?.remove();
   const previous = new Map(Array.from(messageStream.children, (node) => [node.dataset.messageId, node]));
   const previousScroll = messageStream.scrollTop;
-  const atBottom = messageStream.scrollHeight - previousScroll - messageStream.clientHeight < 48;
+  const atBottom = !openMessagePopover &&
+    messageStream.scrollHeight - previousScroll - messageStream.clientHeight < 48;
   const top = messageStream.getBoundingClientRect().top;
   const anchor = atBottom ? null : [...previous.values()].find((node) => node.getBoundingClientRect().bottom > top);
   const anchorOffset = anchor ? anchor.getBoundingClientRect().top - top : 0;
@@ -546,7 +547,7 @@ function renderBubbleBody(message) {
     return `<div class="file-card"><div><strong>${name}</strong><small>Sent</small></div></div>${meta}`;
   }
 
-  if (message.type === 'link' && attachment.parts) {
+  if (message.type === 'link' && attachment.parts?.length) {
     const parts = attachment.parts.map(part => {
       const text = escapeHtml(part.text);
       if (!part.scan) return text;
@@ -632,6 +633,7 @@ function draftFor(chatId) {
 }
 
 function renderComposer() {
+  document.getElementById('emojiButton').disabled = !activeChat;
   const draft = draftFor(activeChat);
   if (messageInput.value !== draft.text) messageInput.value = draft.text;
   renderReplyDraft(draft.reply);

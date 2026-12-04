@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import qrcode
 from qrcode.image.svg import SvgPathImage
 
-from flask import Flask, abort, jsonify, render_template, request, send_file, session
+from flask import Flask, abort, jsonify, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
@@ -56,6 +56,7 @@ app = Flask(__name__)
 app.config.update(
     DATABASE=os.environ.get("BANKSENTRY_DATABASE", str(Path(app.instance_path) / "banksentry.db")),
     UPLOAD_FOLDER=os.environ.get("BANKSENTRY_UPLOAD_FOLDER", str(Path(app.instance_path) / "attachments")),
+    GIF_CATALOG=os.environ.get("BANKSENTRY_GIF_CATALOG"),
     ATTACHMENT_RETENTION_HOURS=int(os.environ.get("BANKSENTRY_ATTACHMENT_RETENTION_HOURS", "0")),
     MAX_CONTENT_LENGTH=MAX_FILE_BYTES + 64 * 1024,
     SESSION_COOKIE_HTTPONLY=True,
@@ -249,6 +250,74 @@ def index(token=None):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
     return response
+
+
+def configured_gifs():
+    config = app.config["GIF_CATALOG"]
+    if not config:
+        return None
+    manifest = Path(config).resolve()
+    try:
+        with manifest.open("rb") as stream:
+            data = stream.read(256 * 1024 + 1)
+        if len(data) > 256 * 1024:
+            raise ValueError
+        catalog = json.loads(data)
+    except (OSError, ValueError):
+        abort(503, description="The configured GIF catalog is unavailable.")
+    if not isinstance(catalog, list) or len(catalog) > 250:
+        abort(503, description="The configured GIF catalog is unavailable.")
+    result = {}
+    for item in catalog:
+        if not isinstance(item, dict):
+            continue
+        file = item.get("file")
+        if not isinstance(file, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}\.gif", file):
+            continue
+        path = manifest.parent / file
+        labels = [item.get(field) for field in ("name", "keywords", "attribution")]
+        if (path.is_symlink() or not path.is_file()
+                or not all(isinstance(label, str) and 0 < len(label.strip()) <= 200 for label in labels)):
+            continue
+        result[file] = (path, *labels)
+    return result
+
+
+@app.get("/api/gifs")
+def api_gifs():
+    if not current_user():
+        abort(401)
+    catalog = configured_gifs()
+    if catalog is None:
+        return jsonify(configured=False, items=[], next_offset=None)
+    query = request.args.get("q", "")[:100].strip().casefold().split()
+    offset = request.args.get("offset", default=0, type=int)
+    if not 0 <= offset <= 250:
+        abort(400)
+    items = [
+        {"file": file, "name": name, "attribution": credit, "url": url_for("api_gif", filename=file)}
+        for file, (_, name, keywords, credit) in catalog.items()
+        if all(word in (name + " " + keywords).casefold() for word in query)
+    ]
+    end = offset + 4
+    return jsonify(configured=True, items=items[offset:end], next_offset=end if end < len(items) else None)
+
+
+@app.get("/api/gifs/<filename>")
+def api_gif(filename):
+    if not current_user():
+        abort(401)
+    item = (configured_gifs() or {}).get(filename)
+    if item is None:
+        abort(404)
+    try:
+        with item[0].open("rb") as stream:
+            data = stream.read(MAX_FILE_BYTES + 1)
+    except OSError:
+        abort(404)
+    if len(data) > MAX_FILE_BYTES or not data.startswith((b"GIF87a", b"GIF89a")):
+        abort(404)
+    return send_file(BytesIO(data), mimetype="image/gif")
 
 
 @app.get("/health")
@@ -696,7 +765,8 @@ def present_attachment(message, receiver):
         if record:
             identity, result, _ = attachment_verdict(connection, record)
         else:
-            identity = scan_identity(str(legacy.get("name", filename)))
+            legacy_name = legacy.get("name")
+            identity = scan_identity(legacy_name if isinstance(legacy_name, str) and Path(legacy_name).suffix else filename)
             result = verdict(UNVERIFIED, "legacy_attachment", ATTACHMENT_UNAVAILABLE, availability="unavailable")
     return {
         "kind": "file",
@@ -865,6 +935,8 @@ def visible_messages(user, chat, preview=False):
         message["sender"] = "me" if message["sender_phone"] == user["phone"] else "them"
         message.pop("blocked", None)
         receiver = message["sender"] == "them" or chat["id"] == "help-desk"
+        if not preview and message["type"] == "text" and CHAT_URL.search(message["body"]):
+            message["type"] = "link"
         if not preview and message["type"] == "attachment":
             message["attachment"] = present_attachment(message, receiver)
             if receiver:

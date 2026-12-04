@@ -10,34 +10,17 @@ const gifConfirmation = document.getElementById('gifConfirmation');
 const confirmGif = document.getElementById('confirmGif');
 const pickerStatus = document.getElementById('pickerStatus');
 
-const emojiLibrary = {
-  'Faces': [
-    ['😊', 'Smile', 'happy pleased'], ['😀', 'Grin', 'happy smiling'], ['😂', 'Laugh', 'joy tears funny'],
-    ['🤣', 'Rolling with laughter', 'laughing funny'], ['😉', 'Wink', 'friendly'], ['😍', 'Heart eyes', 'love'],
-    ['😎', 'Sunglasses', 'cool sunny'], ['🤔', 'Thinking', 'hmm question'], ['😮', 'Surprised', 'wow'],
-    ['😴', 'Sleepy', 'tired night'], ['🥹', 'Holding back tears', 'thankful'], ['😅', 'Nervous smile', 'relief'],
-  ],
-  'Gestures': [
-    ['👋', 'Wave', 'hello hi bye'], ['👍', 'Thumbs up', 'yes like good'], ['👎', 'Thumbs down', 'no dislike'],
-    ['👏', 'Clap', 'applause bravo'], ['🙌', 'Raised hands', 'celebrate'], ['🙏', 'Folded hands', 'thanks please'],
-    ['🤝', 'Handshake', 'agreement'], ['✌️', 'Peace', 'victory two'],
-  ],
-  'Hearts': [
-    ['❤️', 'Red heart', 'love'], ['💚', 'Green heart', 'love'], ['💙', 'Blue heart', 'love'],
-    ['💜', 'Purple heart', 'love'], ['💛', 'Yellow heart', 'love'], ['💔', 'Broken heart', 'sad'],
-    ['💕', 'Two hearts', 'love affection'], ['🫶', 'Heart hands', 'care love'],
-  ],
-  'Celebration': [
-    ['🎉', 'Party popper', 'celebrate confetti'], ['✨', 'Sparkles', 'star shine'], ['⭐', 'Star', 'favorite'],
-    ['🎈', 'Balloon', 'party birthday'], ['🎂', 'Birthday cake', 'party'], ['🎁', 'Gift', 'present'],
-    ['🏆', 'Trophy', 'winner award'], ['🚀', 'Rocket', 'launch space'],
-  ],
-  'Everyday': [
-    ['☕', 'Coffee', 'tea drink morning'], ['🍕', 'Pizza', 'food'], ['🐱', 'Cat', 'pet animal'],
-    ['🐶', 'Dog', 'pet animal'], ['🌞', 'Sun', 'weather morning'], ['🌈', 'Rainbow', 'weather'],
-    ['📎', 'Paperclip', 'attachment'], ['✅', 'Check mark', 'done yes'],
-  ],
-};
+const emojiTone = document.getElementById('emojiTone');
+const toneControl = document.getElementById('toneControl');
+const gifMore = document.getElementById('gifMore');
+const gifPreview = document.getElementById('gifPreview');
+let emojiData = null;
+let emojiLoading = null;
+let emojiBySymbol = new Map();
+let gifSearchRequest = null;
+let gifSearchTimer = null;
+let displayedGifs = [];
+let nextGifOffset = null;
 
 const gifLibrary = [
   {name: 'Wave', file: 'wave.gif', keywords: 'hello hi greeting goodbye'},
@@ -45,10 +28,9 @@ const gifLibrary = [
   {name: 'Heart', file: 'heart.gif', keywords: 'love care thanks'},
   {name: 'Laugh', file: 'laugh.gif', keywords: 'funny joy smile tears'},
 ];
-const allEmoji = Object.values(emojiLibrary).flat();
 const pickerQueries = {emoji: '', gif: ''};
 let pickerMode = 'emoji';
-let pickerCategory = 'Faces';
+let pickerCategory = '0';
 let pickerSelection = [0, 0];
 let pendingGif = null;
 let gifRequest = null;
@@ -73,6 +55,7 @@ function rememberEmoji(symbol) {
 
 function closeComposerPicker(focus = pickerButton) {
   gifRequest?.abort();
+  cancelGifSearch();
   composerPicker.hidden = true;
   pickerButton.setAttribute('aria-expanded', 'false');
   pendingGif = null;
@@ -87,6 +70,7 @@ function showPickerMessage(text) {
 }
 
 function switchPicker(tab, focusTab = false) {
+  cancelGifSearch();
   pickerMode = tab;
   pendingGif = null;
   gifConfirmation.hidden = true;
@@ -101,33 +85,122 @@ function switchPicker(tab, focusTab = false) {
   pickerSearch.placeholder = tab === 'emoji' ? 'Search emoji' : 'Search GIFs';
   pickerSearch.setAttribute('aria-label', pickerSearch.placeholder);
   pickerSearch.value = pickerQueries[tab];
-  renderComposerPicker();
+  toneControl.hidden = tab !== 'emoji';
+  if (tab === 'emoji') renderEmojiResults();
+  else void searchGifs();
 }
 
-function renderComposerPicker() {
-  const query = pickerSearch.value.trim().toLowerCase();
-  emojiCategories.hidden = pickerMode !== 'emoji' || Boolean(query);
-  emojiCategories.innerHTML = ['Recent', ...Object.keys(emojiLibrary)].map(category =>
-    `<button type="button" data-picker-category="${category}" aria-pressed="${category === pickerCategory}">${category}</button>`
-  ).join('');
-  if (pickerMode === 'emoji') {
-    const recent = emojiRecents().map(symbol => allEmoji.find(entry => entry[0] === symbol)).filter(Boolean);
-    const source = query ? allEmoji : pickerCategory === 'Recent' ? recent : emojiLibrary[pickerCategory];
-    const matches = source.filter(entry => entry.join(' ').toLowerCase().includes(query));
-    pickerResults.className = 'picker-results emoji-results';
-    pickerResults.innerHTML = matches.length ? matches.map(([symbol, name]) =>
-      `<button type="button" aria-label="${name}" title="${name}" data-emoji="${symbol}">${symbol}</button>`
-    ).join('') : `<p>${query ? 'No emoji found.' : 'Your recent emoji will appear here.'}</p>`;
-  } else {
-    const matches = gifLibrary.filter(item => (item.name + ' ' + item.keywords).toLowerCase().includes(query));
-    pickerResults.className = 'picker-results gif-results';
-    pickerResults.innerHTML = matches.length ? matches.map(item =>
-      `<button type="button" data-gif="${item.file}">
-        <img src="/static/gifs/${item.file}" alt="" width="144" height="112"><span>${item.name}</span>
-      </button>`
-    ).join('') : '<p>No GIFs found in the starter collection.</p>';
+function loadEmojiData() {
+  if (!emojiLoading) {
+    emojiLoading = fetch('/static/emoji/en.json').then(response => {
+      if (!response.ok) throw new Error('Emoji data unavailable');
+      return response.json();
+    }).then(data => {
+      emojiData = data;
+      const variants = data.items.flatMap(item => [item, ...(item.skins || [])]);
+      emojiBySymbol = new Map(variants.map(item => [item.emoji, item]));
+    }).finally(() => { emojiLoading = null; });
   }
+  return emojiLoading;
 }
+
+function renderEmojiResults() {
+  if (!emojiData) {
+    pickerResults.className = 'picker-results emoji-results';
+    pickerResults.textContent = 'Loading emoji…';
+    gifMore.hidden = true;
+    void loadEmojiData().then(() => {
+      if (!composerPicker.hidden && pickerMode === 'emoji') renderEmojiResults();
+    }).catch(() => {
+      if (pickerMode === 'emoji') pickerResults.textContent = 'Emoji could not load. Reopen the picker to retry.';
+    });
+    return;
+  }
+  const query = pickerSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  emojiCategories.hidden = Boolean(query.length);
+  gifMore.hidden = true;
+  emojiCategories.innerHTML = Object.entries({recent: 'Recent', ...emojiData.groups})
+    .sort(([keyA], [keyB]) => Number(keyA !== 'recent') - Number(keyB !== 'recent'))
+    .map(([key, name]) => `<button type="button" data-picker-category="${key}" aria-pressed="${key === pickerCategory}">${escapeHtml(name)}</button>`)
+    .join('');
+  const fromRecents = !query.length && pickerCategory === 'recent';
+  const candidates = query.length ? emojiData.items : fromRecents
+    ? emojiRecents().map(symbol => emojiBySymbol.get(symbol)).filter(Boolean)
+    : emojiData.items.filter(item => String(item.group) === pickerCategory);
+  const tone = Number(emojiTone.value);
+  const matches = candidates.filter(item => {
+    const keywords = [item.emoji, item.label, ...(item.tags || [])].join(' ').toLowerCase();
+    return query.every(term => keywords.includes(term));
+  });
+  pickerResults.className = 'picker-results emoji-results';
+  pickerResults.innerHTML = matches.length ? matches.map(item => {
+    const shown = !fromRecents && tone && item.skins?.find(variant =>
+      variant.tone === tone || (Array.isArray(variant.tone) && variant.tone.every(value => value === tone))) || item;
+    return `<button type="button" aria-label="${escapeHtml(shown.label)}" title="${escapeHtml(shown.label)}" data-emoji="${escapeHtml(shown.emoji)}">${escapeHtml(shown.emoji)}</button>`;
+  }).join('') : `<p>${query.length ? 'No emoji found.' : 'Your recent emoji will appear here.'}</p>`;
+  pickerResults.scrollTop = 0;
+}
+
+function cancelGifSearch() {
+  clearTimeout(gifSearchTimer);
+  gifSearchRequest?.abort();
+  gifSearchRequest = null;
+}
+
+function renderGifResults(items, append = false) {
+  const markup = items.map(item => `<button type="button" data-gif="${escapeHtml(item.file)}" aria-label="${escapeHtml(item.name)}">
+    <img src="${escapeHtml(item.url)}" alt="" width="144" height="112" loading="lazy">
+    <strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.attribution)}</small>
+  </button>`).join('');
+  pickerResults.className = 'picker-results gif-results';
+  if (append) pickerResults.insertAdjacentHTML('beforeend', markup);
+  else pickerResults.innerHTML = markup || '<p>No GIFs matched this search.</p>';
+  gifMore.hidden = nextGifOffset === null;
+}
+
+async function searchGifs(offset = 0) {
+  cancelGifSearch();
+  const query = pickerSearch.value.trim();
+  const controller = new AbortController();
+  gifSearchRequest = controller;
+  emojiCategories.hidden = true;
+  if (!offset) {
+    displayedGifs = [];
+    nextGifOffset = null;
+    pickerResults.textContent = 'Loading GIFs…';
+    gifMore.hidden = true;
+  }
+  try {
+    const response = await fetch('/api/gifs?' + new URLSearchParams({q: query, offset}), {signal: controller.signal});
+    const result = response.ok ? await response.json() : null;
+    if (controller.signal.aborted) return;
+    if (result?.configured) {
+      nextGifOffset = result.next_offset;
+      const oldCount = displayedGifs.length;
+      const moveFocus = offset && document.activeElement === gifMore;
+      displayedGifs = offset ? [...displayedGifs, ...result.items] : result.items;
+      renderGifResults(result.items, Boolean(offset));
+      if (moveFocus) pickerResults.querySelectorAll('[data-gif]')[oldCount]?.focus();
+      showPickerMessage('');
+      return;
+    }
+    if (!result) throw new Error('Catalog unavailable');
+  } catch {
+    if (controller.signal.aborted) return;
+    showPickerMessage('Using the bundled GIF collection.');
+  }
+  const words = query.toLowerCase().split(/\s+/);
+  nextGifOffset = null;
+  displayedGifs = gifLibrary
+    .filter(item => words.every(word => (item.name + ' ' + item.keywords).toLowerCase().includes(word)))
+    .map(item => ({...item, url: '/static/gifs/' + item.file, attribution: 'BankSentry · CC0'}));
+  renderGifResults(displayedGifs);
+}
+
+gifMore.addEventListener('click', () => {
+  if (nextGifOffset !== null) void searchGifs(nextGifOffset);
+});
+emojiTone.addEventListener('change', () => renderEmojiResults());
 
 pickerButton.addEventListener('click', () => {
   if (!composerPicker.hidden) {
@@ -166,13 +239,21 @@ pickerSearch.addEventListener('input', () => {
   pickerQueries[pickerMode] = pickerSearch.value;
   pendingGif = null;
   gifConfirmation.hidden = true;
-  renderComposerPicker();
+  if (pickerMode === 'emoji') renderEmojiResults();
+  else {
+    cancelGifSearch();
+    gifMore.hidden = true;
+    gifSearchTimer = setTimeout(() => void searchGifs(), 175);
+  }
+});
+pickerSearch.addEventListener('keydown', event => {
+  if (event.key === 'Enter') event.preventDefault();
 });
 emojiCategories.addEventListener('click', event => {
   const button = event.target.closest('[data-picker-category]');
   if (!button) return;
   pickerCategory = button.dataset.pickerCategory;
-  renderComposerPicker();
+  renderEmojiResults();
   emojiCategories.querySelector('[aria-pressed=true]')?.focus();
 });
 pickerResults.addEventListener('click', event => {
@@ -185,7 +266,10 @@ pickerResults.addEventListener('click', event => {
     rememberEmoji(symbol);
     closeComposerPicker(messageInput);
   } else if (button?.dataset.gif) {
-    pendingGif = gifLibrary.find(item => item.file === button.dataset.gif);
+    pendingGif = displayedGifs.find(item => item.file === button.dataset.gif);
+    if (!pendingGif) return;
+    gifPreview.src = pendingGif.url;
+    gifPreview.alt = pendingGif.name + ' preview';
     document.getElementById('gifConfirmationText').textContent = 'Send ' + pendingGif.name + ' to this chat?';
     gifConfirmation.hidden = false;
     confirmGif.focus();
@@ -209,7 +293,7 @@ confirmGif.addEventListener('click', async () => {
   gifRequest = controller;
   confirmGif.disabled = true;
   try {
-    const response = await fetch('/static/gifs/' + gif.file, {signal: controller.signal});
+    const response = await fetch(gif.url, {signal: controller.signal});
     if (!response.ok) throw new Error('GIF unavailable');
     const data = await response.blob();
     if (controller.signal.aborted || chat !== activeChat || pendingGif !== gif) return;

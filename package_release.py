@@ -13,6 +13,7 @@ FILES = (
     "docs/decision-log.png", "docs/DEMO_GUIDE.md", "docs/MODEL_EVALUATION.md", "docs/README.md", "docs/SECURITY.md",
     "model/apk_random_forest.joblib", "model/grouped_evaluation.json",
     "static/app.js", "static/message-actions.js", "static/icon.svg", "static/manifest.json", "static/service-worker.js", "static/style.css",
+    "static/emoji/en.json", "static/emoji/README.md", "static/emoji/EMOJIBASE-LICENSE.txt", "static/emoji/UNICODE-LICENSE.txt",
     "static/composer-picker.js", "static/gifs/README.md", "static/gifs/wave.gif", "static/gifs/celebrate.gif",
     "static/gifs/heart.gif", "static/gifs/laugh.gif",
     "templates/index.html", "tests/browser/attachment-picker.cjs", "tests/browser/server.py",

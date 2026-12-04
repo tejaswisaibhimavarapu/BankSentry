@@ -64,6 +64,18 @@ def retention_examples(directory):
     app.initialize_database()
 
 
+def inspection_examples():
+    fixture = (Path(__file__).parents[1] / "fixtures/androguard-TestActivity.apk").read_bytes()
+    alice, bob = (app.DEMO_USERS[i][2] for i in (0, 1))
+    chat = "dm:" + ":".join(sorted((alice, bob)))
+    for sender, receiver, owner, prefix in ((alice, bob, "alice", "a"), (bob, alice, "bob", "b")):
+        app.commit_attachment((prefix * 32, chat, sender, receiver, "banksentry:" + owner),
+                              f"History-{owner}.apk", fixture, False)
+        with app.get_db() as db:
+            app.create_message(db, (prefix * 31 + "e", chat, sender, receiver, "banksentry:" + owner),
+                               "text", f"Previously shared https://example.org/{owner}")
+
+
 def main():
     directory = Path(os.environ["BANKSENTRY_BROWSER_TEST_DIR"])
     ordinary_fixtures(directory)
@@ -79,7 +91,7 @@ def main():
     output_lock = threading.Lock()
 
     def measured_scan(data, identity):
-        delay = 2 if identity[0] == slow_digest else 0
+        delay = float(os.environ.get("BANKSENTRY_TEST_SCAN_DELAY", "2")) if identity[0] == slow_digest else 0
         start = time.perf_counter()
         if delay:
             time.sleep(delay)
@@ -99,6 +111,8 @@ def main():
     app.scan_bytes = measured_scan
     if os.environ.get("BANKSENTRY_BROWSER_RETENTION") == "1":
         retention_examples(directory)
+    if os.environ.get("BANKSENTRY_BROWSER_INSPECTION") == "1":
+        inspection_examples()
     server = make_server("127.0.0.1", 0, app.app, threaded=True)
     print(json.dumps({"event": "ready", "port": server.port}), flush=True)
     server.serve_forever()

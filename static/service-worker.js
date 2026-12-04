@@ -1,5 +1,6 @@
-const CACHE_NAME = 'banksentry-static-v8';
+const CACHE_NAME = 'banksentry-static-v9';
 const STATIC = ['/static/style.css', '/static/app.js', '/static/message-actions.js', '/static/composer-picker.js', '/static/emoji/en.json',
+  '/static/gifs/happy.gif', '/static/gifs/thanks.gif', '/static/gifs/sad.gif',
   '/static/gifs/wave.gif', '/static/gifs/celebrate.gif', '/static/gifs/heart.gif', '/static/gifs/laugh.gif', '/static/manifest.json', '/static/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -9,7 +10,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    await Promise.all([caches.delete('banksentry-shell-v1'), caches.delete('banksentry-static-v2'), caches.delete('banksentry-static-v3'), caches.delete('banksentry-static-v4'), caches.delete('banksentry-static-v5'), caches.delete('banksentry-static-v6'), caches.delete('banksentry-static-v7')]);
+    await Promise.all([caches.delete('banksentry-shell-v1'), caches.delete('banksentry-static-v2'), caches.delete('banksentry-static-v3'), caches.delete('banksentry-static-v4'), caches.delete('banksentry-static-v5'), caches.delete('banksentry-static-v6'), caches.delete('banksentry-static-v7'), caches.delete('banksentry-static-v8')]);
     await self.clients.claim();
   })());
 });

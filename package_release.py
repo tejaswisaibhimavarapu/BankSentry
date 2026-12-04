@@ -15,7 +15,7 @@ FILES = (
     "static/app.js", "static/message-actions.js", "static/icon.svg", "static/manifest.json", "static/service-worker.js", "static/style.css",
     "static/emoji/en.json", "static/emoji/README.md", "static/emoji/EMOJIBASE-LICENSE.txt", "static/emoji/UNICODE-LICENSE.txt",
     "static/composer-picker.js", "static/gifs/README.md", "static/gifs/wave.gif", "static/gifs/celebrate.gif",
-    "static/gifs/heart.gif", "static/gifs/laugh.gif",
+    "static/gifs/heart.gif", "static/gifs/laugh.gif", "static/gifs/happy.gif", "static/gifs/thanks.gif", "static/gifs/sad.gif",
     "templates/index.html", "tests/browser/attachment-picker.cjs", "tests/browser/server.py",
     "tests/fixtures/Androguard-LICENSE.txt", "tests/fixtures/blue-frame.mp4", "tests/fixtures/blue-frame.webm",
     "tests/fixtures/README.md", "tests/fixtures/androguard-TestActivity.apk", "tests/test_security.py",

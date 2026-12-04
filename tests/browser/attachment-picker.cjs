@@ -1031,9 +1031,9 @@ async function stopTestServer(server) {
   }
 }
 
-test('visible sign-in recovers once across tab rotation and restart without sharing loopback cookies', {timeout: 170_000}, async () => {
-  const main = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-csrf-main-'));
-  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-csrf-second-'));
+test('visible sign-in and account creation recover across rotation, sign-out, and restart', {timeout: 220_000}, async () => {
+  const main = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-forms-main-'));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-forms-second-'));
   const fixture = path.join(root, 'tests', 'fixtures', 'androguard-TestActivity.apk');
   let first = launchServer(main, fixture);
   const second = launchServer(other, fixture);
@@ -1041,75 +1041,136 @@ test('visible sign-in recovers once across tab rotation and restart without shar
   try {
     const base = await first.ready;
     const peer = await second.ready;
+    const evidence = process.env.BANKSENTRY_FORM_SCREENSHOTS;
     browser = await chromium.launch({executablePath: process.env.BANKSENTRY_BROWSER_EXECUTABLE});
-    const context = await browser.newContext();
-    await context.route('**/*', route => [base, peer].some(origin => route.request().url().startsWith(origin + '/')) ? route.continue() : route.abort());
+    async function context() {
+      const ctx = await browser.newContext();
+      await ctx.route('**/*', route => [base, peer].some(origin => route.request().url().startsWith(origin + '/')) ? route.continue() : route.abort());
+      return ctx;
+    }
     async function open(ctx, origin = base) {
       const tab = await ctx.newPage();
+      const ready = tab.waitForResponse(r => r.url() === origin + '/api/auth/form-token' && r.ok());
       await tab.goto(origin);
+      await ready;
       await tab.getByRole('button', {name: 'Sign in', exact: true}).waitFor();
-      await tab.waitForFunction(() => !document.querySelector('#loginForm [type=submit]').disabled);
       return tab;
     }
-    async function signIn(tab, expected, wrong = false) {
+    async function verifyLinks(tab) {
+      const create = tab.getByRole('link', {name: 'Create account'});
+      const pair = tab.getByRole('link', {name: 'Link a device with QR'});
+      for (const width of [1100, 375]) {
+        await tab.setViewportSize({width, height: 720});
+        const one = await create.boundingBox();
+        const two = await pair.boundingBox();
+        assert.ok(two.y > one.y + one.height + 4);
+        await create.focus();
+        await tab.keyboard.press('Tab');
+        assert.ok(await pair.evaluate(link => link === document.activeElement));
+      }
+      if (evidence) await tab.locator('.auth-links').screenshot({path: path.join(evidence, 'sign-in-links.png')});
+      await tab.setViewportSize({width: 1100, height: 720});
+    }
+    async function postFrom(tab, endpoint, button, expected) {
       const seen = [];
-      const isLogin = response => new URL(response.url()).pathname === '/api/auth/login' && response.request().method() === 'POST';
-      const record = response => { if (isLogin(response)) seen.push(response.status()); };
+      const matches = r => new URL(r.url()).pathname === '/api/auth/' + endpoint && r.request().method() === 'POST';
+      const record = r => { if (matches(r)) seen.push(r.status()); };
       tab.on('response', record);
       try {
-        await tab.getByRole('button', {name: 'Use Bob'}).click();
-        if (wrong) await tab.locator('#loginPassword').fill('fictional incorrect password');
-        const awaited = tab.waitForResponse(response => isLogin(response) && response.status() === expected.at(-1));
-        await tab.getByRole('button', {name: 'Sign in', exact: true}).click();
+        const awaited = tab.waitForResponse(r => matches(r) && r.status() === expected.at(-1), {timeout: 40_000});
+        await button.click();
         await awaited;
-        if (expected.at(-1) === 200) await tab.locator('#authScreen').waitFor({state: 'hidden'});
         assert.deepEqual(seen, expected);
       } finally {
         tab.off('response', record);
       }
     }
+    async function signIn(tab, expected, user = 'Bob', wrong = false) {
+      if (user === 'Bob') await tab.getByRole('button', {name: 'Use Bob'}).click();
+      if (wrong) await tab.locator('#loginPassword').fill('fictional incorrect password');
+      else if (user !== 'Bob') await tab.locator('#loginPassword').fill('fictional account test passphrase');
+      await postFrom(tab, 'login', tab.getByRole('button', {name: 'Sign in', exact: true}), expected);
+      if (expected.at(-1) === 200) await tab.locator('#accountName').getByText(user, {exact: true}).waitFor();
+    }
+    async function signOut(tab) {
+      await tab.locator('#accountButton').click();
+      await tab.getByRole('button', {name: 'Sign out', exact: true}).click();
+      await tab.getByRole('button', {name: 'Use Bob'}).waitFor();
+    }
+    async function prepareRegister(tab, username, name) {
+      await tab.getByRole('link', {name: 'Create account'}).click();
+      const form = tab.getByRole('dialog', {name: 'Create account'});
+      await form.getByLabel('Display name').fill(name);
+      await form.getByLabel('Username').fill(username);
+      await form.getByLabel('Password', {exact: true}).fill('fictional account test passphrase');
+      return form.getByRole('button', {name: 'Create account', exact: true});
+    }
+    async function finishRegister(tab, submit, expected) {
+      await postFrom(tab, 'register', submit, expected);
+      await tab.getByText('Account created. Sign in with your new username.', {exact: true}).waitFor();
+    }
 
-    const live = await open(context);
-    const stale = await open(context);
-    await open(context, peer);
+    const shared = await context();
+    const live = await open(shared);
+    const stale = await open(shared);
+    const registerTab = await open(shared);
+    const registerButton = await prepareRegister(registerTab, 'shared-form-account', 'Shared Form Demo');
+    await verifyLinks(live);
+    await open(shared, peer);
     if (process.env.BANKSENTRY_CHECK_LEGACY_PORTS === '1') {
       for (const port of [5000, 5001]) {
-        const response = await context.request.get('http://127.0.0.1:' + port + '/api/session');
+        const response = await shared.request.get('http://127.0.0.1:' + port + '/api/session');
         assert.equal(response.status(), 200);
       }
     }
-    const names = (await context.cookies([base, peer])).map(cookie => cookie.name);
-    assert.ok(names.includes('banksentry_session_' + new URL(base).port));
-    assert.ok(names.includes('banksentry_session_' + new URL(peer).port));
     await signIn(live, [200]);
-    await signIn(stale, [403, 200]);
-    await stale.locator('#accountButton').click();
-    await stale.getByRole('button', {name: 'Sign out', exact: true}).click();
-    await stale.getByRole('button', {name: 'Use Bob'}).waitFor();
-    await signIn(stale, [200]);
+    await live.locator('#conversationHeader').getByText('Alice', {exact: true}).waitFor();
+    if (evidence) await live.screenshot({path: path.join(evidence, 'bob-chat.png')});
 
-    const restartContext = await browser.newContext();
-    await restartContext.route('**/*', route => route.request().url().startsWith(base + '/') ? route.continue() : route.abort());
-    const older = await open(restartContext);
+    await signIn(stale, [200]);
+    await signOut(stale);
+    await signIn(stale, [200]);
+    await signOut(stale);
+    await finishRegister(registerTab, registerButton, [201]);
+    await signIn(registerTab, [200], 'Shared Form Demo');
+
+    const clean = await open(await context());
+    const cleanRegister = await prepareRegister(clean, 'fresh-form-account', 'New Account Demo');
+    await finishRegister(clean, cleanRegister, [201]);
+    await signIn(clean, [200], 'New Account Demo');
+    await clean.getByRole('button', {name: 'Start conversation', exact: true}).click();
+    await clean.getByLabel('Contact username').fill('bob');
+    await clean.getByRole('button', {name: 'Open chat'}).click();
+    await clean.locator('#conversationHeader').getByText('Bob', {exact: true}).waitFor();
+    if (evidence) await clean.screenshot({path: path.join(evidence, 'new-account-chat.png')});
+
+    const oldLogin = await open(await context());
+    const oldRegister = await open(await context());
+    const oldRegisterButton = await prepareRegister(oldRegister, 'restart-form-account', 'Restart Form Demo');
     await stopTestServer(first);
     first = launchServer(main, fixture, false, false, {port: new URL(base).port});
     assert.equal(await first.ready, base);
-    await signIn(older, [403, 200]);
-    const denied = await open(await browser.newContext());
-    await signIn(denied, [401], true);
-    await denied.getByText('Invalid account credentials.', {exact: true}).waitFor();
+    await signIn(oldLogin, [403, 200]);
+    await finishRegister(oldRegister, oldRegisterButton, [403, 201]);
+    await signIn(oldRegister, [200], 'Restart Form Demo');
+    await signOut(oldRegister);
+    const duplicate = await prepareRegister(oldRegister, 'restart-form-account', 'Duplicate Check');
+    await postFrom(oldRegister, 'register', duplicate, [409]);
+    await oldRegister.getByText('That username is already taken.', {exact: true}).waitFor();
 
-    let forcedRejections = 0;
+    const denied = await open(await context());
+    await signIn(denied, [401], 'Bob', true);
+    await denied.getByText('Invalid account credentials.', {exact: true}).waitFor();
+    let forced = 0;
     await denied.route('**/api/auth/login', route => {
-      forcedRejections++;
-      return route.fulfill({status: 403, json: {code: 'stale_csrf', error: 'The sign-in session changed.'}});
+      forced++;
+      return route.fulfill({status: 403, json: {code: 'stale_csrf', error: 'The form session changed.'}});
     });
     await denied.getByRole('button', {name: 'Use Bob'}).click();
     await denied.getByRole('button', {name: 'Sign in', exact: true}).click();
-    await denied.getByText('Your sign-in session changed. Reload this page and try again.', {exact: true}).waitFor();
-    assert.equal(forcedRejections, 2);
-    await registerAccount(browser, base, 'Session Test', 'session-throwaway');
-    console.log('Visible login verified for Bob and a throwaway account, with same-tab reuse, port isolation, stale tabs, restart and one retry.');
+    await denied.getByText('Your form session changed. Reload this page and try again.', {exact: true}).waitFor();
+    assert.equal(forced, 2);
+    console.log('Visible Bob and three test-account flows passed, including rotation, sign-out, restart, bad password, duplicate username and a bounded retry. Links stayed separate on desktop and narrow layouts.');
   } finally {
     await browser?.close();
     await stopTestServer(first);
@@ -1190,6 +1251,55 @@ test('controlled KLIPY feed searches, paginates, previews and sends with a label
     assert.equal(await panel.getByRole('button', {name: 'KLIPY feed', exact: true}).isVisible(), true);
     assert.deepEqual([...alice.errors, ...bob.errors], []);
     console.log('Controlled trending, empty results, search, paging, provider media, animated receipt, and labeled local recovery verified.');
+  } finally {
+    await browser?.close();
+    await stopTestServer(flask);
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('bundled happy GIF search and clear-search work without a provider key', {timeout: 120_000}, async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-happy-'));
+  const fixture = path.join(root, 'tests', 'fixtures', 'androguard-TestActivity.apk');
+  const flask = launchServer(directory, fixture);
+  let browser;
+  try {
+    const base = await flask.ready;
+    browser = await chromium.launch({executablePath: process.env.BANKSENTRY_BROWSER_EXECUTABLE});
+    const alice = await account(browser, base, 'alice', 'bob');
+    const bob = await account(browser, base, 'bob', 'alice');
+    await input(alice).fill('Keep this draft');
+    await alice.page.getByRole('button', {name: 'Emoji', exact: true}).click();
+    const panel = alice.page.getByRole('dialog', {name: 'Emoji and GIF picker'});
+    await panel.getByRole('tab', {name: 'GIF'}).click();
+    await panel.getByRole('button', {name: 'Sad tear'}).waitFor();
+    const search = panel.getByRole('searchbox', {name: 'Search GIFs'});
+    await search.fill('no results example');
+    await panel.getByRole('button', {name: 'Clear search'}).click();
+    await panel.getByRole('button', {name: 'Thank you'}).waitFor();
+    assert.equal(await search.inputValue(), '');
+    await search.fill('happy');
+    await panel.getByRole('button', {name: 'Thank you'}).waitFor({state: 'hidden'});
+    const happy = panel.getByRole('button', {name: 'Happy bounce'});
+    await happy.locator('img').evaluate(img => img.decode());
+    assert.ok(await panel.locator('[data-gif]').count() >= 2);
+    assert.equal(await panel.locator('#gifSource').textContent(), 'Local collection');
+    const evidence = process.env.BANKSENTRY_FORM_SCREENSHOTS;
+    if (evidence) await alice.page.screenshot({path: path.join(evidence, 'happy-local-results.png')});
+    await happy.click();
+    const reply = alice.page.waitForResponse(isSend);
+    await panel.getByRole('button', {name: 'Send GIF'}).click();
+    assert.equal((await reply).status(), 200);
+    assert.equal(await input(alice).inputValue(), 'Keep this draft');
+    const received = bubble(bob, 'happy.gif').getByAltText('happy.gif');
+    await received.evaluate(img => img.decode());
+    const frames = new Set();
+    for (let i = 0; i < 8 && frames.size < 2; i++) {
+      frames.add(digest(await received.screenshot()));
+      if (frames.size < 2) await bob.page.waitForTimeout(110);
+    }
+    assert.ok(frames.size > 1);
+    console.log('Keyless happy search, clear-search, confirmation, preserved draft, and animated recipient frames passed.');
   } finally {
     await browser?.close();
     await stopTestServer(flask);

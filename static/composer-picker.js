@@ -28,10 +28,13 @@ let localGifsOnly = false;
 let primaryGifSource = '';
 
 const gifLibrary = [
+  {name: 'Happy bounce', file: 'happy.gif', keywords: 'happy happiness joy smile excited cheerful'},
+  {name: 'Thank you', file: 'thanks.gif', keywords: 'thanks thank you grateful appreciation'},
+  {name: 'Sad tear', file: 'sad.gif', keywords: 'sad crying upset sympathy sorry'},
   {name: 'Wave', file: 'wave.gif', keywords: 'hello hi greeting goodbye'},
-  {name: 'Celebrate', file: 'celebrate.gif', keywords: 'party congrats confetti birthday'},
+  {name: 'Celebrate', file: 'celebrate.gif', keywords: 'party congrats confetti birthday happy'},
   {name: 'Heart', file: 'heart.gif', keywords: 'love care thanks'},
-  {name: 'Laugh', file: 'laugh.gif', keywords: 'funny joy smile tears'},
+  {name: 'Laugh', file: 'laugh.gif', keywords: 'funny joy smile tears happy laugh'},
 ];
 const pickerQueries = {emoji: '', gif: ''};
 let pickerMode = 'emoji';
@@ -160,7 +163,7 @@ function renderGifResults(items, append = false) {
   </button>`).join('');
   pickerResults.className = 'picker-results gif-results';
   if (append) pickerResults.insertAdjacentHTML('beforeend', markup);
-  else pickerResults.innerHTML = markup || '<p>No GIFs matched this search.</p>';
+  else pickerResults.innerHTML = markup || '<p><span>No GIFs matched this search.</span> <button type="button" data-clear-gif-search>Clear search</button></p>';
   gifMore.hidden = nextGifOffset === null;
   gifMore.disabled = false;
 }
@@ -299,7 +302,11 @@ emojiCategories.addEventListener('click', event => {
 });
 pickerResults.addEventListener('click', event => {
   const button = event.target.closest('button');
-  if (button?.dataset.emoji) {
+  if (button?.hasAttribute('data-clear-gif-search')) {
+    pickerSearch.value = '';
+    pickerSearch.dispatchEvent(new Event('input', {bubbles: true}));
+    pickerSearch.focus();
+  } else if (button?.dataset.emoji) {
     const symbol = button.dataset.emoji;
     const end = messageInput.value.length;
     messageInput.setRangeText(symbol, Math.min(pickerSelection[0], end), Math.min(pickerSelection[1], end), 'end');

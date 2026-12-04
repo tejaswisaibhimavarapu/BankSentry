@@ -142,6 +142,8 @@ Choose **Local collection** at any time to browse the bundled
 [CC0 starter GIFs](static/gifs/README.md). The local collection also appears
 when the provider is unavailable or a catalog has not been configured.
 It works without internet access while the BankSentry server is reachable.
+Search by title or tags such as happy, laugh, thanks, hello, celebrate, or
+sad. Use **Clear search** to return to the grid.
 
 With the KLIPY key unset, `BANKSENTRY_GIF_CATALOG` can point to a self-hosted
 JSON manifest beside GIFs you have permission to redistribute. Each entry

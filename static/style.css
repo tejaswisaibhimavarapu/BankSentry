@@ -1478,7 +1478,8 @@ body.messaging-body {
   cursor: pointer;
 }
 
-.auth-link { display: inline-block; margin-top: .85rem; color: #a8f5d9; }
+.auth-links { display: grid; justify-items: start; gap: .65rem; margin-top: .85rem; }
+.auth-link { color: #a8f5d9; }
 .form-feedback { margin: 0; color: #ffc4ce; }
 .form-feedback:empty { display: none; }
 

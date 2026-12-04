@@ -28,8 +28,10 @@
           <input id="loginPassword" name="password" type="password" required autocomplete="current-password" />
           <button class="primary-btn" type="submit" disabled>Sign in</button>
         </form>
-        <a class="auth-link" id="createAccountLink" href="#create-account">Create account</a>
-        <a class="auth-link" id="pairingLink" href="#link-device">Link a device with QR</a>
+        <nav class="auth-links" aria-label="Account options">
+          <a class="auth-link" id="createAccountLink" href="#create-account">Create account</a>
+          <a class="auth-link" id="pairingLink" href="#link-device">Link a device with QR</a>
+        </nav>
         <p class="auth-status" id="authStatus" role="status"></p>
       </div>
     </section>
@@ -233,8 +235,8 @@
         <button class="primary-btn" type="submit">Send event</button>
       </form>
     </dialog>
-    <script src="{{ url_for('static', filename='app.js', v='8') }}"></script>
-    <script src="{{ url_for('static', filename='message-actions.js', v='8') }}"></script>
-    <script src="{{ url_for('static', filename='composer-picker.js', v='8') }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v='9') }}"></script>
+    <script src="{{ url_for('static', filename='message-actions.js', v='9') }}"></script>
+    <script src="{{ url_for('static', filename='composer-picker.js', v='9') }}"></script>
   </body>
 </html>

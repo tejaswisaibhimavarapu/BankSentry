@@ -21,6 +21,7 @@ from qrcode.image.svg import SvgPathImage
 
 from flask import Flask, abort, jsonify, render_template, request, send_file, session, url_for
 from flask.sessions import SecureCookieSessionInterface
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 import gif_provider
 from werkzeug.exceptions import HTTPException
@@ -225,16 +226,61 @@ def csrf_token():
     return session.setdefault("csrf_token", secrets.token_urlsafe(32))
 
 
+AUTH_FORM_ENDPOINTS = {"auth_login", "auth_register"}
+AUTH_FORM_AGE = 600
+
+
+def auth_form_signer():
+    return URLSafeTimedSerializer(app.secret_key, salt="banksentry-auth-form")
+
+
+def auth_form_cookie(nonce):
+    return app.session_interface.get_cookie_name(app) + "_form_" + nonce
+
+
+@app.get("/api/auth/form-token")
+def api_auth_form_token():
+    # Each issued proof has its own cookie so parallel tabs cannot replace it.
+    nonce = secrets.token_hex(16)
+    token = auth_form_signer().dumps(nonce)
+    response = jsonify(form_token=token)
+    response.set_cookie(auth_form_cookie(nonce), token, max_age=AUTH_FORM_AGE,
+                        path="/api/auth", httponly=True, samesite="Strict",
+                        secure=app.config["SESSION_COOKIE_SECURE"])
+    return response
+
+
+def valid_auth_form(token):
+    if len(token) > 256:
+        return False
+    try:
+        nonce = auth_form_signer().loads(token, max_age=AUTH_FORM_AGE)
+    except BadSignature:
+        return False
+    if not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
+        return False
+    expected = request.cookies.get(auth_form_cookie(nonce), "")
+    return hmac.compare_digest(token.encode(), expected.encode())
+
+
 @app.before_request
 def enforce_csrf():
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return
+    auth_form = request.endpoint in AUTH_FORM_ENDPOINTS
+    same_origin = request.headers.get("Origin") == request.host_url.rstrip("/")
+    proof = request.headers.get("X-Auth-CSRF-Token") if auth_form else None
+    if proof:
+        if same_origin and valid_auth_form(proof):
+            return
+    else:
         supplied = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token") or ""
         expected = session.get("csrf_token", "")
-        if not expected or not hmac.compare_digest(supplied.encode(), expected.encode()):
-            if (request.endpoint == "auth_login" and request.headers.get("X-CSRF-Token")
-                    and request.headers.get("Origin") == request.host_url.rstrip("/")):
-                return jsonify(code="stale_csrf", error="The sign-in session changed."), 403
-            return jsonify(error="CSRF validation failed."), 403
+        if expected and hmac.compare_digest(supplied.encode(), expected.encode()):
+            return
+    if auth_form and same_origin and (proof or request.headers.get("X-CSRF-Token")):
+        return jsonify(code="stale_csrf", error="The form session changed."), 403
+    return jsonify(error="CSRF validation failed."), 403
 
 
 @app.after_request
@@ -358,7 +404,8 @@ def health():
 @app.get("/api/session")
 def api_session():
     user = current_user()
-    return jsonify(authenticated=bool(user), user=user, csrf_token=csrf_token())
+    token = session.get("csrf_token") if request.args.get("passive") == "1" and not user else csrf_token()
+    return jsonify(authenticated=bool(user), user=user, csrf_token=token)
 
 
 def json_object():

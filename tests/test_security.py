@@ -900,3 +900,26 @@ def test_klipy_routes_private_credentials_and_rejects_non_provider_media(app, us
     assert app.test_client().get("/api/gifs").status_code == 401
     monkeypatch.setattr(banksentry.gif_provider, "read_catalog", lambda _: {"result": False})
     assert alice.get("/api/gifs").status_code == 503
+
+
+def test_parallel_auth_proofs_survive_rotation_and_reject_cross_origin_use(app):
+    client = app.test_client()
+    origin = "http://127.0.0.1:5000"
+    passive = client.get("/api/session?passive=1", base_url=origin)
+    assert passive.json["csrf_token"] is None and "Set-Cookie" not in passive.headers
+    tokens = [client.get("/api/auth/form-token", base_url=origin) for _ in range(2)]
+    names = {response.headers["Set-Cookie"].split("=", 1)[0] for response in tokens}
+    assert len(names) == 2 and all(name.startswith("banksentry_session_5000_form_") for name in names)
+    login_headers = {"Origin": origin, "X-Auth-CSRF-Token": tokens[1].json["form_token"]}
+    login = client.post("/api/auth/login", base_url=origin, headers=login_headers,
+                        json={"username": "bob", "password": "bob-local-demo"})
+    assert login.status_code == 200
+    assert client.post("/api/auth/logout", base_url=origin,
+                       headers={"X-CSRF-Token": login.json["csrf_token"]}).status_code == 200
+    data = {"name": "Demo Account", "username": "proof-test", "password": "fictional passphrase"}
+    proof = {"Origin": origin, "X-Auth-CSRF-Token": tokens[0].json["form_token"]}
+    cross = client.post("/api/auth/register", base_url=origin,
+                        headers={**proof, "Origin": "http://127.0.0.1:5001"}, json=data)
+    assert cross.status_code == 403 and "code" not in cross.json
+    assert client.post("/api/auth/register", base_url=origin, headers=proof, json=data).status_code == 201
+    assert client.post("/api/auth/register", base_url=origin, headers=proof, json=data).status_code == 409

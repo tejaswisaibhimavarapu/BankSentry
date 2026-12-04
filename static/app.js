@@ -260,20 +260,68 @@ if ('serviceWorker' in navigator) {
    AUTHENTICATION
    ========================================================= */
 
-async function refreshSessionToken() {
-  const response = await fetch('/api/session', {cache: 'no-store'});
+async function refreshSessionToken(passive = false) {
+  const response = await fetch('/api/session' + (passive ? '?passive=1' : ''), {cache: 'no-store'});
   if (!response.ok) throw new Error('Session unavailable');
   const currentSession = await response.json();
-  if (typeof currentSession.csrf_token !== 'string' || !currentSession.csrf_token) throw new Error('Session unavailable');
-  csrfToken = currentSession.csrf_token;
+  if (typeof currentSession.csrf_token !== 'string' && (!passive || currentSession.authenticated)) {
+    throw new Error('Session unavailable');
+  }
+  csrfToken = currentSession.csrf_token || '';
   return currentSession;
 }
 
+let authFormToken;
+function getAuthFormToken() {
+  if (!authFormToken) {
+    authFormToken = fetch('/api/auth/form-token', {cache: 'no-store'}).then(async response => {
+      const data = await response.json();
+      if (!response.ok || typeof data.form_token !== 'string' || !data.form_token) {
+        throw new Error('Form session is unavailable. Reload this page and try again.');
+      }
+      return data.form_token;
+    }).catch(error => {
+      authFormToken = undefined;
+      throw error;
+    });
+  }
+  return authFormToken;
+}
+
+async function submitAuthForm(endpoint, fields) {
+  const body = JSON.stringify(fields);
+  const submit = async () => {
+    const token = await getAuthFormToken();
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Auth-CSRF-Token': token},
+      body,
+    });
+    return {response, data: await response.json()};
+  };
+  const stale = result => result.response.status === 403 && result.data.code === 'stale_csrf';
+  let result = await submit();
+  if (!stale(result)) return result;
+  authFormToken = undefined;
+  const reload = 'Your form session changed. Reload this page and try again.';
+  try {
+    result = await submit();
+  } catch {
+    throw new Error(reload);
+  }
+  if (stale(result)) throw new Error(reload);
+  return result;
+}
+
 async function startAuth() {
-  const currentSession = await refreshSessionToken();
-  loginForm.querySelector('[type=submit]').disabled = false;
-  if (currentSession.authenticated) await showConversation(currentSession.user);
-  else if (pairingToken && pairingApprovalDialog) authStatus.textContent = 'Sign in to the intended account to review the device link.';
+  const currentSession = await refreshSessionToken(true);
+  if (currentSession.authenticated) {
+    await showConversation(currentSession.user);
+  } else {
+    void getAuthFormToken().catch(() => {});
+    loginForm.querySelector('[type=submit]').disabled = false;
+    if (pairingToken && pairingApprovalDialog) authStatus.textContent = 'Sign in to the intended account to review the device link.';
+  }
 }
 
 async function showConversation(user) {
@@ -886,36 +934,20 @@ loginForm.addEventListener('submit', async (event) => {
   const button = loginForm.querySelector('[type=submit]');
   button.disabled = true;
   authStatus.textContent = 'Signing in…';
-  const body = JSON.stringify({
-    username: document.getElementById('loginUsername').value,
-    password: document.getElementById('loginPassword').value,
-  });
-  const submit = () => fetch('/api/auth/login', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body,
-  });
-  const stale = (response, data) => response.status === 403 && data.code === 'stale_csrf';
-  const reloadMessage = 'Your sign-in session changed. Reload this page and try again.';
-  let recovering = false;
   try {
-    let response = await submit();
-    let data = await response.json();
-    if (stale(response, data)) {
-      recovering = true;
-      await refreshSessionToken();
-      response = await submit();
-      data = await response.json();
-    }
+    const {response, data} = await submitAuthForm('/api/auth/login', {
+      username: document.getElementById('loginUsername').value,
+      password: document.getElementById('loginPassword').value,
+    });
     if (!response.ok) {
-      authStatus.textContent = stale(response, data) ? reloadMessage : data.error || 'Sign-in failed. Try again.';
+      authStatus.textContent = data.error || 'Sign-in failed. Try again.';
       return;
     }
     csrfToken = data.csrf_token;
     loginForm.reset();
     await showConversation(data.user);
-  } catch {
-    authStatus.textContent = recovering ? reloadMessage : 'The sign-in service is unavailable. Check the connection and try again.';
+  } catch (error) {
+    authStatus.textContent = error.message.includes('Reload this page') ? error.message : 'The sign-in service is unavailable. Check the connection and try again.';
   } finally {
     button.disabled = false;
   }
@@ -955,6 +987,7 @@ pairingForm?.addEventListener('submit', async event => {
   pairingApprovalLink.hidden = true;
   pairingStatus.textContent = 'Creating QR code…';
   try {
+    await refreshSessionToken();
     const response = await fetch('/api/device-links', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -1026,16 +1059,11 @@ createAccountForm.addEventListener('submit', async event => {
   submit.disabled = true;
   registerStatus.textContent = '';
   try {
-    const response = await fetch('/api/auth/register', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        name: document.getElementById('registerName').value,
-        username: document.getElementById('registerUsername').value,
-        password: document.getElementById('registerPassword').value,
-      }),
+    const {response, data} = await submitAuthForm('/api/auth/register', {
+      name: document.getElementById('registerName').value,
+      username: document.getElementById('registerUsername').value,
+      password: document.getElementById('registerPassword').value,
     });
-    const data = await response.json();
     if (!response.ok) {
       registerStatus.textContent = data.error || 'Account creation failed.';
       return;
@@ -1046,8 +1074,8 @@ createAccountForm.addEventListener('submit', async event => {
     document.getElementById('loginUsername').value = data.username;
     authStatus.textContent = data.message;
     document.getElementById('loginPassword').focus();
-  } catch {
-    registerStatus.textContent = 'Account creation is unavailable. Try again.';
+  } catch (error) {
+    registerStatus.textContent = error.message.includes('Reload this page') ? error.message : 'Account creation is unavailable. Check the connection and try again.';
   } finally {
     submit.disabled = false;
   }

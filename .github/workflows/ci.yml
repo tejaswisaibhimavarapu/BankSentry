@@ -29,4 +29,4 @@ jobs:
         run: |
           docker compose up -d
           trap 'docker compose down -v' EXIT
-          curl --fail --retry 10 --retry-connrefused http://127.0.0.1:5000/health
+          curl --fail --retry 10 --retry-connrefused --retry-all-errors http://127.0.0.1:5000/health

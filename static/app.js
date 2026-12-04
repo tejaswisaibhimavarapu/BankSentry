@@ -260,11 +260,17 @@ if ('serviceWorker' in navigator) {
    AUTHENTICATION
    ========================================================= */
 
-async function startAuth() {
-  const response = await fetch('/api/session');
+async function refreshSessionToken() {
+  const response = await fetch('/api/session', {cache: 'no-store'});
   if (!response.ok) throw new Error('Session unavailable');
   const currentSession = await response.json();
+  if (typeof currentSession.csrf_token !== 'string' || !currentSession.csrf_token) throw new Error('Session unavailable');
   csrfToken = currentSession.csrf_token;
+  return currentSession;
+}
+
+async function startAuth() {
+  const currentSession = await refreshSessionToken();
   loginForm.querySelector('[type=submit]').disabled = false;
   if (currentSession.authenticated) await showConversation(currentSession.user);
   else if (pairingToken && pairingApprovalDialog) authStatus.textContent = 'Sign in to the intended account to review the device link.';
@@ -880,25 +886,36 @@ loginForm.addEventListener('submit', async (event) => {
   const button = loginForm.querySelector('[type=submit]');
   button.disabled = true;
   authStatus.textContent = 'Signing in…';
+  const body = JSON.stringify({
+    username: document.getElementById('loginUsername').value,
+    password: document.getElementById('loginPassword').value,
+  });
+  const submit = () => fetch('/api/auth/login', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body,
+  });
+  const stale = (response, data) => response.status === 403 && data.code === 'stale_csrf';
+  const reloadMessage = 'Your sign-in session changed. Reload this page and try again.';
+  let recovering = false;
   try {
-    const response = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        username: document.getElementById('loginUsername').value,
-        password: document.getElementById('loginPassword').value,
-      }),
-    });
-    const data = await response.json();
+    let response = await submit();
+    let data = await response.json();
+    if (stale(response, data)) {
+      recovering = true;
+      await refreshSessionToken();
+      response = await submit();
+      data = await response.json();
+    }
     if (!response.ok) {
-      authStatus.textContent = data.error || 'Sign-in failed.';
+      authStatus.textContent = stale(response, data) ? reloadMessage : data.error || 'Sign-in failed. Try again.';
       return;
     }
     csrfToken = data.csrf_token;
     loginForm.reset();
     await showConversation(data.user);
   } catch {
-    authStatus.textContent = 'The sign-in service is unavailable.';
+    authStatus.textContent = recovering ? reloadMessage : 'The sign-in service is unavailable. Check the connection and try again.';
   } finally {
     button.disabled = false;
   }

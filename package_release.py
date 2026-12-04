@@ -7,7 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parent
 FILES = (
     ".dockerignore", ".env.example", ".github/workflows/ci.yml", ".gitignore",
-    "Dockerfile", "README.md", "app.py", "attachment_policy.py", "demo.py",
+    "Dockerfile", "README.md", "app.py", "attachment_policy.py", "demo.py", "gif_provider.py",
     "docker-compose.yml", "model_utils.py", "ordinary_formats.py", "package.json", "package-lock.json", "package_release.py", "pytest.ini", "requirements.txt", "train_model.py",
     "docs/ARCHITECTURE.md", "docs/chat-inspection.png", "docs/chat-photo.png",
     "docs/decision-log.png", "docs/DEMO_GUIDE.md", "docs/MODEL_EVALUATION.md", "docs/README.md", "docs/SECURITY.md",

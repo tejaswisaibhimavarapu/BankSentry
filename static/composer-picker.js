@@ -13,6 +13,9 @@ const pickerStatus = document.getElementById('pickerStatus');
 const emojiTone = document.getElementById('emojiTone');
 const toneControl = document.getElementById('toneControl');
 const gifMore = document.getElementById('gifMore');
+const gifControls = document.getElementById('gifCatalogControls');
+const gifSource = document.getElementById('gifSource');
+const gifSourceToggle = document.getElementById('gifSourceToggle');
 const gifPreview = document.getElementById('gifPreview');
 let emojiData = null;
 let emojiLoading = null;
@@ -21,6 +24,8 @@ let gifSearchRequest = null;
 let gifSearchTimer = null;
 let displayedGifs = [];
 let nextGifOffset = null;
+let localGifsOnly = false;
+let primaryGifSource = '';
 
 const gifLibrary = [
   {name: 'Wave', file: 'wave.gif', keywords: 'hello hi greeting goodbye'},
@@ -86,6 +91,7 @@ function switchPicker(tab, focusTab = false) {
   pickerSearch.setAttribute('aria-label', pickerSearch.placeholder);
   pickerSearch.value = pickerQueries[tab];
   toneControl.hidden = tab !== 'emoji';
+  gifControls.hidden = tab !== 'gif';
   if (tab === 'emoji') renderEmojiResults();
   else void searchGifs();
 }
@@ -149,32 +155,61 @@ function cancelGifSearch() {
 
 function renderGifResults(items, append = false) {
   const markup = items.map(item => `<button type="button" data-gif="${escapeHtml(item.file)}" aria-label="${escapeHtml(item.name)}">
-    <img src="${escapeHtml(item.url)}" alt="" width="144" height="112" loading="lazy">
+    <img src="${escapeHtml(item.preview_url || item.url)}" alt="" width="144" height="112" loading="lazy" referrerpolicy="no-referrer">
     <strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.attribution)}</small>
   </button>`).join('');
   pickerResults.className = 'picker-results gif-results';
   if (append) pickerResults.insertAdjacentHTML('beforeend', markup);
   else pickerResults.innerHTML = markup || '<p>No GIFs matched this search.</p>';
   gifMore.hidden = nextGifOffset === null;
+  gifMore.disabled = false;
+}
+
+function showGifSource(source) {
+  const names = {klipy: 'Powered by KLIPY', catalog: 'Configured GIF catalog', local: 'Local collection'};
+  gifSource.textContent = names[source];
+  gifSourceToggle.hidden = !primaryGifSource;
+  gifSourceToggle.textContent = localGifsOnly ? (primaryGifSource === 'klipy' ? 'KLIPY feed' : 'GIF catalog') : 'Local collection';
+}
+
+function showLocalGifs(query) {
+  const words = query.toLowerCase().split(/\s+/);
+  nextGifOffset = null;
+  displayedGifs = gifLibrary
+    .filter(item => words.every(word => (item.name + ' ' + item.keywords).toLowerCase().includes(word)))
+    .map(item => ({...item, url: '/static/gifs/' + item.file, attribution: 'BankSentry · CC0'}));
+  showGifSource('local');
+  renderGifResults(displayedGifs);
 }
 
 async function searchGifs(offset = 0) {
   cancelGifSearch();
   const query = pickerSearch.value.trim();
+  emojiCategories.hidden = true;
+  if (localGifsOnly) {
+    showPickerMessage('');
+    showLocalGifs(query);
+    return;
+  }
   const controller = new AbortController();
   gifSearchRequest = controller;
-  emojiCategories.hidden = true;
+  gifMore.disabled = true;
+  if (offset) showPickerMessage('Loading more GIFs?');
   if (!offset) {
     displayedGifs = [];
     nextGifOffset = null;
     pickerResults.textContent = 'Loading GIFs…';
+    gifSourceToggle.hidden = true;
+    showPickerMessage('');
     gifMore.hidden = true;
   }
   try {
     const response = await fetch('/api/gifs?' + new URLSearchParams({q: query, offset}), {signal: controller.signal});
-    const result = response.ok ? await response.json() : null;
+    const result = await response.json().catch(() => null);
     if (controller.signal.aborted) return;
-    if (result?.configured) {
+    if (response.ok && result?.configured) {
+      primaryGifSource = result.source;
+      showGifSource(result.source);
       nextGifOffset = result.next_offset;
       const oldCount = displayedGifs.length;
       const moveFocus = offset && document.activeElement === gifMore;
@@ -184,19 +219,25 @@ async function searchGifs(offset = 0) {
       showPickerMessage('');
       return;
     }
-    if (!result) throw new Error('Catalog unavailable');
-  } catch {
+    if (!response.ok || !result) {
+      primaryGifSource = result?.source || primaryGifSource || 'catalog';
+      throw new Error(result?.error || 'The GIF catalog is unavailable.');
+    }
+    primaryGifSource = '';
+  } catch (error) {
     if (controller.signal.aborted) return;
-    showPickerMessage('Using the bundled GIF collection.');
+    showPickerMessage(error.message + ' Showing the local collection.');
+    localGifsOnly = Boolean(primaryGifSource);
   }
-  const words = query.toLowerCase().split(/\s+/);
-  nextGifOffset = null;
-  displayedGifs = gifLibrary
-    .filter(item => words.every(word => (item.name + ' ' + item.keywords).toLowerCase().includes(word)))
-    .map(item => ({...item, url: '/static/gifs/' + item.file, attribution: 'BankSentry · CC0'}));
-  renderGifResults(displayedGifs);
+  showLocalGifs(query);
 }
 
+gifSourceToggle.addEventListener('click', () => {
+  localGifsOnly = !localGifsOnly;
+  pendingGif = null;
+  gifConfirmation.hidden = true;
+  void searchGifs();
+});
 gifMore.addEventListener('click', () => {
   if (nextGifOffset !== null) void searchGifs(nextGifOffset);
 });
@@ -268,7 +309,8 @@ pickerResults.addEventListener('click', event => {
   } else if (button?.dataset.gif) {
     pendingGif = displayedGifs.find(item => item.file === button.dataset.gif);
     if (!pendingGif) return;
-    gifPreview.src = pendingGif.url;
+    gifPreview.referrerPolicy = 'no-referrer';
+    gifPreview.src = pendingGif.preview_url || pendingGif.url;
     gifPreview.alt = pendingGif.name + ' preview';
     document.getElementById('gifConfirmationText').textContent = 'Send ' + pendingGif.name + ' to this chat?';
     gifConfirmation.hidden = false;
@@ -293,9 +335,16 @@ confirmGif.addEventListener('click', async () => {
   gifRequest = controller;
   confirmGif.disabled = true;
   try {
-    const response = await fetch(gif.url, {signal: controller.signal});
+    showPickerMessage('Loading selected GIF…');
+    const options = {signal: controller.signal};
+    if (gif.provider === 'klipy') Object.assign(options, {credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error'});
+    const response = await (gif.provider === 'klipy' ? nativeFetch : fetch)(gif.url, options);
     if (!response.ok) throw new Error('GIF unavailable');
     const data = await response.blob();
+    if (data.size > 12 * 1024 * 1024) {
+      showPickerMessage('This GIF exceeds the 12 MiB attachment limit. Choose another GIF.');
+      return;
+    }
     if (controller.signal.aborted || chat !== activeChat || pendingGif !== gif) return;
     if (!setSelectedFile(new File([data], gif.file, {type: 'image/gif'}), chat)) {
       showPickerMessage('Wait for the current upload to finish.');

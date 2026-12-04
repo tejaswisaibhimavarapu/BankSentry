@@ -20,6 +20,9 @@ import qrcode
 from qrcode.image.svg import SvgPathImage
 
 from flask import Flask, abort, jsonify, render_template, request, send_file, session, url_for
+from flask.sessions import SecureCookieSessionInterface
+
+import gif_provider
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
@@ -52,13 +55,26 @@ scan_jobs = {}
 scan_lock = threading.RLock()
 scan_slots = threading.BoundedSemaphore(MAX_JOBS)
 
+class BankSentrySessionInterface(SecureCookieSessionInterface):
+    def get_cookie_name(self, app):
+        name = super().get_cookie_name(app)
+        host, separator, port = request.host.rpartition(":")
+        # Cookies have no port boundary. Only split loopback development origins.
+        if separator and host in {"127.0.0.1", "localhost", "[::1]"} and port.isascii() and port.isdecimal():
+            return f"{name}_{port}"
+        return name
+
+
 app = Flask(__name__)
+app.session_interface = BankSentrySessionInterface()
 app.config.update(
     DATABASE=os.environ.get("BANKSENTRY_DATABASE", str(Path(app.instance_path) / "banksentry.db")),
     UPLOAD_FOLDER=os.environ.get("BANKSENTRY_UPLOAD_FOLDER", str(Path(app.instance_path) / "attachments")),
     GIF_CATALOG=os.environ.get("BANKSENTRY_GIF_CATALOG"),
+    KLIPY_APP_KEY=os.environ.get("BANKSENTRY_KLIPY_APP_KEY", ""),
     ATTACHMENT_RETENTION_HOURS=int(os.environ.get("BANKSENTRY_ATTACHMENT_RETENTION_HOURS", "0")),
     MAX_CONTENT_LENGTH=MAX_FILE_BYTES + 64 * 1024,
+    SESSION_COOKIE_NAME="banksentry_session",
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("BANKSENTRY_HTTPS") == "1",
@@ -215,6 +231,9 @@ def enforce_csrf():
         supplied = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token") or ""
         expected = session.get("csrf_token", "")
         if not expected or not hmac.compare_digest(supplied.encode(), expected.encode()):
+            if (request.endpoint == "auth_login" and request.headers.get("X-CSRF-Token")
+                    and request.headers.get("Origin") == request.host_url.rstrip("/")):
+                return jsonify(code="stale_csrf", error="The sign-in session changed."), 403
             return jsonify(error="CSRF validation failed."), 403
 
 
@@ -285,22 +304,33 @@ def configured_gifs():
 
 @app.get("/api/gifs")
 def api_gifs():
-    if not current_user():
+    user = current_user()
+    if not user:
         abort(401)
-    catalog = configured_gifs()
-    if catalog is None:
-        return jsonify(configured=False, items=[], next_offset=None)
-    query = request.args.get("q", "")[:100].strip().casefold().split()
+    query = request.args.get("q", "")[:100].strip()
     offset = request.args.get("offset", default=0, type=int)
     if not 0 <= offset <= 250:
         abort(400)
+    key = app.config["KLIPY_APP_KEY"]
+    if key:
+        if offset % gif_provider.PAGE_SIZE:
+            abort(400)
+        try:
+            items, next_offset = gif_provider.search(key, user["id"], query, offset)
+        except (OSError, ValueError):
+            return jsonify(code="gif_provider_unavailable", error="KLIPY is unavailable.", source="klipy"), 503
+        return jsonify(configured=True, source="klipy", items=items, next_offset=next_offset)
+    catalog = configured_gifs()
+    if catalog is None:
+        return jsonify(configured=False, source="local", items=[], next_offset=None)
+    query = query.casefold().split()
     items = [
         {"file": file, "name": name, "attribution": credit, "url": url_for("api_gif", filename=file)}
         for file, (_, name, keywords, credit) in catalog.items()
         if all(word in (name + " " + keywords).casefold() for word in query)
     ]
     end = offset + 4
-    return jsonify(configured=True, items=items[offset:end], next_offset=end if end < len(items) else None)
+    return jsonify(configured=True, source="catalog", items=items[offset:end], next_offset=end if end < len(items) else None)
 
 
 @app.get("/api/gifs/<filename>")

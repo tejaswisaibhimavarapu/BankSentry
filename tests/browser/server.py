@@ -5,6 +5,7 @@ import os
 import threading
 import time
 import wave
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -76,6 +77,28 @@ def inspection_examples():
                                "text", f"Previously shared https://example.org/{owner}")
 
 
+def controlled_klipy_catalog(url):
+    path = urlsplit(url)
+    query = parse_qs(path.query)
+    assert path.netloc == "api.klipy.com" and "/gifs/" in path.path
+    assert len(query["customer_id"][0]) == 32 and query["format_filter"] == ["gif"]
+    term = query.get("q", [""])[0]
+    assert path.path.endswith("/search" if term else "/trending")
+    if term == "unavailable":
+        raise OSError("Controlled provider outage.")
+    page = int(query["page"][0])
+    data = []
+    if term != "nothing here":
+        names = ["Trending wave", "Trending smile"] if not term else [f"Search wave page {page}"]
+        for index, title in enumerate(names):
+            slug = f"controlled-{page}-{index}"
+            data.append({"slug": slug, "title": title, "type": "gif", "file": {
+                "sm": {"gif": {"url": f"https://static.klipy.com/ii/banksentry-controlled/{slug}-preview.gif"}},
+                "md": {"gif": {"url": f"https://static.klipy.com/ii/banksentry-controlled/{slug}.gif"}},
+            }})
+    return {"result": True, "data": {"data": data, "has_next": bool(term and page == 1 and data)}}
+
+
 def main():
     directory = Path(os.environ["BANKSENTRY_BROWSER_TEST_DIR"])
     ordinary_fixtures(directory)
@@ -113,7 +136,9 @@ def main():
         retention_examples(directory)
     if os.environ.get("BANKSENTRY_BROWSER_INSPECTION") == "1":
         inspection_examples()
-    server = make_server("127.0.0.1", 0, app.app, threaded=True)
+    if os.environ.get("BANKSENTRY_BROWSER_KLIPY") == "1":
+        app.gif_provider.read_catalog = controlled_klipy_catalog
+    server = make_server("127.0.0.1", int(os.environ.get("BANKSENTRY_BROWSER_PORT", "0")), app.app, threaded=True)
     print(json.dumps({"event": "ready", "port": server.port}), flush=True)
     server.serve_forever()
 

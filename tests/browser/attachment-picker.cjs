@@ -12,7 +12,7 @@ const {chromium} = require('playwright-core');
 const root = path.resolve(__dirname, '../..');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function launchServer(directory, slowFile, retention = false, inspection = false) {
+function launchServer(directory, slowFile, retention = false, inspection = false, options = {}) {
   const child = spawn(process.env.BANKSENTRY_PYTHON || 'python', [path.join(__dirname, 'server.py')], {
     cwd: root,
     env: {
@@ -25,6 +25,9 @@ function launchServer(directory, slowFile, retention = false, inspection = false
       BANKSENTRY_DATABASE: path.join(directory, 'test.db'),
       BANKSENTRY_UPLOAD_FOLDER: path.join(directory, 'attachments'),
       BANKSENTRY_BROWSER_TEST_DIR: directory,
+      BANKSENTRY_BROWSER_PORT: String(options.port || 0),
+      BANKSENTRY_BROWSER_KLIPY: options.provider ? '1' : '0',
+      BANKSENTRY_KLIPY_APP_KEY: options.provider ? 'private-test-provider-key' : '',
       BANKSENTRY_BROWSER_RETENTION: retention ? '1' : '0',
       BANKSENTRY_BROWSER_INSPECTION: inspection ? '1' : '0',
       BANKSENTRY_GIF_CATALOG: inspection ? path.join(directory, 'catalog.json') : '',
@@ -1015,6 +1018,181 @@ test('every incoming inspection row and configured composer catalog in both role
       child.kill();
       await exited;
     }
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+async function stopTestServer(server) {
+  const child = server.child;
+  if (child.pid && child.exitCode === null && child.signalCode === null) {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+  }
+}
+
+test('visible sign-in recovers once across tab rotation and restart without sharing loopback cookies', {timeout: 170_000}, async () => {
+  const main = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-csrf-main-'));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-csrf-second-'));
+  const fixture = path.join(root, 'tests', 'fixtures', 'androguard-TestActivity.apk');
+  let first = launchServer(main, fixture);
+  const second = launchServer(other, fixture);
+  let browser;
+  try {
+    const base = await first.ready;
+    const peer = await second.ready;
+    browser = await chromium.launch({executablePath: process.env.BANKSENTRY_BROWSER_EXECUTABLE});
+    const context = await browser.newContext();
+    await context.route('**/*', route => [base, peer].some(origin => route.request().url().startsWith(origin + '/')) ? route.continue() : route.abort());
+    async function open(ctx, origin = base) {
+      const tab = await ctx.newPage();
+      await tab.goto(origin);
+      await tab.getByRole('button', {name: 'Sign in', exact: true}).waitFor();
+      await tab.waitForFunction(() => !document.querySelector('#loginForm [type=submit]').disabled);
+      return tab;
+    }
+    async function signIn(tab, expected, wrong = false) {
+      const seen = [];
+      const isLogin = response => new URL(response.url()).pathname === '/api/auth/login' && response.request().method() === 'POST';
+      const record = response => { if (isLogin(response)) seen.push(response.status()); };
+      tab.on('response', record);
+      try {
+        await tab.getByRole('button', {name: 'Use Bob'}).click();
+        if (wrong) await tab.locator('#loginPassword').fill('fictional incorrect password');
+        const awaited = tab.waitForResponse(response => isLogin(response) && response.status() === expected.at(-1));
+        await tab.getByRole('button', {name: 'Sign in', exact: true}).click();
+        await awaited;
+        if (expected.at(-1) === 200) await tab.locator('#authScreen').waitFor({state: 'hidden'});
+        assert.deepEqual(seen, expected);
+      } finally {
+        tab.off('response', record);
+      }
+    }
+
+    const live = await open(context);
+    const stale = await open(context);
+    await open(context, peer);
+    if (process.env.BANKSENTRY_CHECK_LEGACY_PORTS === '1') {
+      for (const port of [5000, 5001]) {
+        const response = await context.request.get('http://127.0.0.1:' + port + '/api/session');
+        assert.equal(response.status(), 200);
+      }
+    }
+    const names = (await context.cookies([base, peer])).map(cookie => cookie.name);
+    assert.ok(names.includes('banksentry_session_' + new URL(base).port));
+    assert.ok(names.includes('banksentry_session_' + new URL(peer).port));
+    await signIn(live, [200]);
+    await signIn(stale, [403, 200]);
+    await stale.locator('#accountButton').click();
+    await stale.getByRole('button', {name: 'Sign out', exact: true}).click();
+    await stale.getByRole('button', {name: 'Use Bob'}).waitFor();
+    await signIn(stale, [200]);
+
+    const restartContext = await browser.newContext();
+    await restartContext.route('**/*', route => route.request().url().startsWith(base + '/') ? route.continue() : route.abort());
+    const older = await open(restartContext);
+    await stopTestServer(first);
+    first = launchServer(main, fixture, false, false, {port: new URL(base).port});
+    assert.equal(await first.ready, base);
+    await signIn(older, [403, 200]);
+    const denied = await open(await browser.newContext());
+    await signIn(denied, [401], true);
+    await denied.getByText('Invalid account credentials.', {exact: true}).waitFor();
+
+    let forcedRejections = 0;
+    await denied.route('**/api/auth/login', route => {
+      forcedRejections++;
+      return route.fulfill({status: 403, json: {code: 'stale_csrf', error: 'The sign-in session changed.'}});
+    });
+    await denied.getByRole('button', {name: 'Use Bob'}).click();
+    await denied.getByRole('button', {name: 'Sign in', exact: true}).click();
+    await denied.getByText('Your sign-in session changed. Reload this page and try again.', {exact: true}).waitFor();
+    assert.equal(forcedRejections, 2);
+    await registerAccount(browser, base, 'Session Test', 'session-throwaway');
+    console.log('Visible login verified for Bob and a throwaway account, with same-tab reuse, port isolation, stale tabs, restart and one retry.');
+  } finally {
+    await browser?.close();
+    await stopTestServer(first);
+    await stopTestServer(second);
+    for (const dir of [main, other]) fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('controlled KLIPY feed searches, paginates, previews and sends with a labeled local fallback', {timeout: 155_000}, async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'banksentry-provider-'));
+  const fixture = path.join(root, 'tests', 'fixtures', 'androguard-TestActivity.apk');
+  const flask = launchServer(directory, fixture, false, false, {provider: true});
+  const media = fs.readFileSync(path.join(root, 'static', 'gifs', 'wave.gif'));
+  let browser;
+  try {
+    const base = await flask.ready;
+    browser = await chromium.launch({executablePath: process.env.BANKSENTRY_BROWSER_EXECUTABLE});
+    const alice = await account(browser, base, 'alice', 'bob');
+    const bob = await account(browser, base, 'bob', 'alice');
+    const requested = [];
+    const renditions = [];
+    await alice.context.route('https://static.klipy.com/ii/banksentry-controlled/**', route => {
+      renditions.push(new URL(route.request().url()).pathname);
+      return route.fulfill({status: 200, contentType: 'image/gif', headers: {'Access-Control-Allow-Origin': '*'}, body: media});
+    });
+    alice.page.on('request', request => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/gifs') requested.push(url.searchParams.get('q'));
+    });
+    await alice.page.route('**/api/gifs?**', async route => {
+      const response = await route.fetch();
+      assert.ok(!(await response.text()).includes('private-test-provider-key'));
+      await route.fulfill({response});
+    });
+    await input(alice).fill('Keep this draft');
+    await alice.page.getByRole('button', {name: 'Emoji', exact: true}).click();
+    const panel = alice.page.getByRole('dialog', {name: 'Emoji and GIF picker'});
+    await panel.getByRole('button', {name: 'smiling face with smiling eyes', exact: true}).waitFor();
+    assert.equal(requested.length, 0);
+    await panel.getByRole('tab', {name: 'GIF'}).click();
+    await panel.getByRole('button', {name: 'Trending wave', exact: true}).waitFor();
+    assert.equal(await panel.locator('#gifSource').textContent(), 'Powered by KLIPY');
+    assert.deepEqual(requested, ['']);
+    const search = panel.getByRole('searchbox', {name: 'Search GIFs'});
+    await search.fill('nothing here');
+    await panel.getByText('No GIFs matched this search.', {exact: true}).waitFor();
+    assert.equal(await panel.getByRole('button', {name: 'Load more'}).isVisible(), false);
+    await search.fill('wave');
+    await panel.getByRole('button', {name: 'Search wave page 1', exact: true}).waitFor();
+    await panel.getByRole('button', {name: 'Load more'}).click();
+    await panel.getByRole('button', {name: 'Search wave page 2', exact: true}).click();
+    await panel.getByAltText('Search wave page 2 preview').evaluate(image => image.decode());
+    const uploaded = alice.page.waitForResponse(isSend);
+    await panel.getByRole('button', {name: 'Send GIF'}).click();
+    const response = await uploaded;
+    assert.equal(response.status(), 200);
+    assert.equal(await input(alice).inputValue(), 'Keep this draft');
+    const inline = bubble(bob, 'controlled-2-0.gif').getByAltText('controlled-2-0.gif');
+    await inline.evaluate(image => image.decode());
+    const checks = new Set();
+    for (let i = 0; i < 8 && checks.size < 2; i++) {
+      checks.add(digest(await inline.screenshot()));
+      if (checks.size < 2) await bob.page.waitForTimeout(110);
+    }
+    assert.ok(checks.size > 1);
+    assert.ok(renditions.some(name => name.endsWith('-preview.gif')) && renditions.some(name => name.endsWith('/controlled-2-0.gif')));
+    const id = (await response.json()).id;
+    const download = await bob.context.request.get(base + '/api/download/' + id);
+    assert.equal(download.status(), 200);
+    assert.deepEqual(await download.body(), media);
+
+    await alice.page.getByRole('button', {name: 'Emoji', exact: true}).click();
+    await search.fill('unavailable');
+    await panel.getByText('KLIPY is unavailable. Showing the local collection.', {exact: true}).waitFor();
+    assert.equal(await panel.locator('#gifSource').textContent(), 'Local collection');
+    await search.fill('greeting');
+    await panel.getByRole('button', {name: 'Wave', exact: true}).waitFor();
+    assert.equal(await panel.getByRole('button', {name: 'KLIPY feed', exact: true}).isVisible(), true);
+    assert.deepEqual([...alice.errors, ...bob.errors], []);
+    console.log('Controlled trending, empty results, search, paging, provider media, animated receipt, and labeled local recovery verified.');
+  } finally {
+    await browser?.close();
+    await stopTestServer(flask);
     fs.rmSync(directory, {recursive: true, force: true});
   }
 });

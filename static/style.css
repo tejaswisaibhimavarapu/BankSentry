@@ -1688,3 +1688,6 @@ audio.attachment-media { width: min(100%, 19rem); }
 .gif-results small { font-size: .7rem; color: #bad0d3; }
 .gif-confirmation img { object-fit: cover; border-radius: .35rem; }
 #gifMore { margin-block: .3rem; border: 1px solid #526b73; }
+
+.gif-catalog-controls { display: flex; align-items: center; justify-content: space-between; min-height: 1.5rem; margin-bottom: .25rem; color: #c6e1e4; font-size: .75rem; }
+.gif-catalog-controls button { min-height: 1.7rem; border: 1px solid #526b73; }

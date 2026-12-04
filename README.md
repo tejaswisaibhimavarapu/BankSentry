@@ -129,13 +129,23 @@ Browse or search animated GIFs, preview one, and confirm with **Send GIF**.
 The upload uses the normal authenticated attachment path and keeps the
 text draft. Personal GIF upload remains available through **Gallery**.
 
-The bundled [CC0 starter GIFs](static/gifs/README.md) need no API key.
-To use a larger catalog, set `BANKSENTRY_GIF_CATALOG` to the path of a JSON
-file alongside GIFs you have permission to redistribute. The picker
-searches the catalog on your BankSentry server and shows **Load more**
-when additional results are available. The starter collection is the
-fallback when no catalog is configured or it is unavailable. Each entry
-needs a local filename, display name, search keywords, and attribution.
+#### GIF feed setup
+
+Set `BANKSENTRY_KLIPY_APP_KEY` in the server environment and restart
+BankSentry to enable KLIPY. Opening the GIF tab loads Trending, typing a
+query searches the catalog, and **Load more** retrieves the next page.
+BankSentry keeps the key server-side and loads preview and send renditions
+from the provider's media URLs. The GIF tab displays provider attribution.
+[KLIPY API documentation](https://docs.klipy.com/).
+
+Choose **Local collection** at any time to browse the bundled
+[CC0 starter GIFs](static/gifs/README.md). The local collection also appears
+when the provider is unavailable or a catalog has not been configured.
+It works without internet access while the BankSentry server is reachable.
+
+With the KLIPY key unset, `BANKSENTRY_GIF_CATALOG` can point to a self-hosted
+JSON manifest beside GIFs you have permission to redistribute. Each entry
+contains a local filename, display name, search keywords, and attribution.
 
 ```json
 [

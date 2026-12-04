@@ -851,3 +851,52 @@ def test_old_text_only_url_becomes_checked_without_leaking_to_sender(users):
     assert incoming["id"] == message_id and incoming["type"] == "link"
     assert incoming["attachment"]["parts"][-1]["scan"]["decision"] == ALLOWED
     assert outgoing["attachment"] == {"kind": "link", "status": "sent"}
+
+
+def test_login_csrf_rejects_missing_and_invalid_tokens_and_keeps_origins_separate(app):
+    client = app.test_client()
+    one = "http://127.0.0.1:5000"
+    two = "http://127.0.0.1:5001"
+    first = client.get("/api/session", base_url=one)
+    second = client.get("/api/session", base_url=two)
+    assert first.headers["Set-Cookie"].split("=", 1)[0] == "banksentry_session_5000"
+    assert second.headers["Set-Cookie"].split("=", 1)[0] == "banksentry_session_5001"
+    for origin, other in ((one, two), (two, one)):
+        missing = client.post("/api/auth/login", base_url=origin, headers={"Origin": origin}, json={})
+        assert missing.status_code == 403 and missing.json.get("code") is None
+        invalid = client.post("/api/auth/login", base_url=origin, headers={"Origin": origin, "X-CSRF-Token": "invalid"}, json={})
+        assert invalid.status_code == 403 and invalid.json["code"] == "stale_csrf"
+        cross = client.post("/api/auth/login", base_url=origin, headers={"Origin": other, "X-CSRF-Token": "invalid"}, json={})
+        assert cross.status_code == 403 and cross.json.get("code") is None
+    for origin, token in ((one, first.json["csrf_token"]), (two, second.json["csrf_token"])):
+        denied = client.post("/api/auth/login", base_url=origin, headers={"Origin": origin, "X-CSRF-Token": token}, json={})
+        assert denied.status_code == 401
+
+
+def test_klipy_routes_private_credentials_and_rejects_non_provider_media(app, users, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    alice, _ = users
+    monkeypatch.setitem(app.config, "KLIPY_APP_KEY", "fixture-key")
+    urls = []
+    good = "https://static.klipy.com/ii/example/approved.gif"
+    def catalog(url):
+        url = urlsplit(url)
+        urls.append(url)
+        return {"result": True, "data": {"has_next": True, "data": [
+            {"slug": "good", "title": "Wave", "file": {"md": {"gif": {"url": good}}}},
+            {"slug": "redirected", "file": {"md": {"gif": {"url": "https://static.klipy.com.example/other.gif"}}}},
+        ]}}
+    monkeypatch.setattr(banksentry.gif_provider, "read_catalog", catalog)
+    trending = alice.get("/api/gifs")
+    assert trending.status_code == 200 and trending.json["source"] == "klipy"
+    assert b"fixture-key" not in trending.data
+    assert len(trending.json["items"]) == 1 and trending.json["items"][0]["url"] == good
+    assert trending.json["next_offset"] == 4
+    alice.get("/api/gifs?q=hello+wave&offset=4")
+    assert [url.path.rsplit("/", 1)[-1] for url in urls] == ["trending", "search"]
+    assert parse_qs(urls[1].query)["q"] == ["hello wave"]
+    assert parse_qs(urls[1].query)["page"] == ["2"]
+    assert app.test_client().get("/api/gifs").status_code == 401
+    monkeypatch.setattr(banksentry.gif_provider, "read_catalog", lambda _: {"result": False})
+    assert alice.get("/api/gifs").status_code == 503

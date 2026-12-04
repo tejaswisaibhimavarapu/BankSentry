@@ -92,6 +92,10 @@
                   </select>
                 </label>
                 <div id="emojiCategories" class="picker-categories" aria-label="Emoji categories"></div>
+                <div id="gifCatalogControls" class="gif-catalog-controls" hidden>
+                  <span id="gifSource" aria-live="polite"></span>
+                  <button type="button" id="gifSourceToggle" hidden>Local collection</button>
+                </div>
                 <div id="pickerResults" class="picker-results"></div>
                 <button type="button" id="gifMore" hidden>Load more</button>
                 <div id="gifConfirmation" class="gif-confirmation" hidden>
@@ -229,8 +233,8 @@
         <button class="primary-btn" type="submit">Send event</button>
       </form>
     </dialog>
-    <script src="{{ url_for('static', filename='app.js', v='7') }}"></script>
-    <script src="{{ url_for('static', filename='message-actions.js', v='7') }}"></script>
-    <script src="{{ url_for('static', filename='composer-picker.js', v='7') }}"></script>
+    <script src="{{ url_for('static', filename='app.js', v='8') }}"></script>
+    <script src="{{ url_for('static', filename='message-actions.js', v='8') }}"></script>
+    <script src="{{ url_for('static', filename='composer-picker.js', v='8') }}"></script>
   </body>
 </html>
